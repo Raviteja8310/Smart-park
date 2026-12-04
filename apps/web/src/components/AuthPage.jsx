@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import Logo, { BrandHero } from './brand/Logo.jsx';
 import PageBackdrop from './shell/PageBackdrop.jsx';
@@ -6,7 +6,7 @@ import LoginVideoBackdrop from './shell/LoginVideoBackdrop.jsx';
 import { LOGIN_BACKGROUND } from '../config/loginBackground.js';
 import { stagger } from './ui/primitives.jsx';
 import { supportedLanguages } from '../i18n.js';
-import { ArrowRight, CheckCircle2, ChevronDown, Globe, Eye, EyeOff, LockKeyhole, MapPinned, ShieldCheck, Sparkles } from 'lucide-react';
+import { ArrowRight, CheckCircle2, ChevronDown, Globe, Eye, EyeOff, LockKeyhole, MailCheck, MapPinned, ShieldCheck, Sparkles } from 'lucide-react';
 
 const verificationRequestCache = new Map();
 
@@ -45,8 +45,9 @@ export default function AuthPage({ onAuthenticated, language = 'en', onLanguageC
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
-  const [verificationEmail, setVerificationEmail] = useState('');
-  const [verificationResendAvailable, setVerificationResendAvailable] = useState(false);
+  const [verifyCode, setVerifyCode] = useState('');
+  // Email + password from sign-up or a sign-in attempt, so a verified account is signed in straight away.
+  const pendingLogin = useRef(null);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -86,7 +87,8 @@ export default function AuthPage({ onAuthenticated, language = 'en', onLanguageC
     setMode(nextMode);
     setError('');
     setMessage('');
-    setVerificationResendAvailable(false);
+    setVerifyCode('');
+    if (nextMode !== 'verify') pendingLogin.current = null;
     if (nextMode !== 'reset') { setResetToken(''); setResetMethod('otp'); }
   }
 
@@ -94,7 +96,11 @@ export default function AuthPage({ onAuthenticated, language = 'en', onLanguageC
     event.preventDefault();
     setError('');
     setMessage('');
-    setVerificationResendAvailable(false);
+
+    if (mode === 'verify') {
+      await verifyEmailCode();
+      return;
+    }
 
     if (['register', 'reset'].includes(mode) && password !== confirmPassword) {
       setError('The passwords do not match.');
@@ -129,12 +135,12 @@ export default function AuthPage({ onAuthenticated, language = 'en', onLanguageC
       if (mode === 'login') {
         onAuthenticated(data.user);
       } else if (mode === 'register') {
-        setVerificationEmail(email.trim());
-        setVerificationResendAvailable(true);
-        setMessage(data.message ?? 'Account created. Check your email to verify your account before signing in.');
+        pendingLogin.current = { email: email.trim(), password };
         setPassword('');
         setConfirmPassword('');
-        setMode('login');
+        setVerifyCode('');
+        setMode('verify');
+        setMessage(data.message ?? 'Account created. Enter the six-digit code we emailed you to verify your account.');
       } else if (mode === 'forgot') {
         setMode('reset');
         setResetMethod('otp');
@@ -152,10 +158,14 @@ export default function AuthPage({ onAuthenticated, language = 'en', onLanguageC
         window.history.replaceState({}, document.title, window.location.pathname);
       }
     } catch (reason) {
-      setError(reason.message);
       if (reason.code === 'EMAIL_NOT_VERIFIED') {
-        setVerificationEmail(email.trim());
-        setVerificationResendAvailable(true);
+        // Same as other apps: go straight to the code screen instead of a dead end.
+        pendingLogin.current = { email: email.trim(), password };
+        setVerifyCode('');
+        setMode('verify');
+        setMessage('Your email is not verified yet. Enter the six-digit code from your email, or send a new code.');
+      } else {
+        setError(reason.message);
       }
     } finally {
       setBusy(false);
@@ -175,6 +185,49 @@ export default function AuthPage({ onAuthenticated, language = 'en', onLanguageC
     finally { setBusy(false); }
   }
 
+  async function verifyEmailCode() {
+    const address = email.trim();
+    setBusy(true);
+    try {
+      const data = await readResponse(await fetch('/api/auth/verify-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: address, code: verifyCode })
+      }));
+      const saved = pendingLogin.current;
+      pendingLogin.current = null;
+      setVerifyCode('');
+      if (saved && saved.password && saved.email.toLowerCase() === address.toLowerCase()) {
+        // Verified: sign in with the details just entered.
+        try {
+          const login = await readResponse(await fetch('/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ email: saved.email, password: saved.password })
+          }));
+          onAuthenticated(login.user);
+          return;
+        } catch {
+          // Fall through to the sign-in screen.
+        }
+      }
+      setMode('login');
+      setMessage(data.message ?? 'Your email is verified. You can now sign in.');
+    } catch (reason) {
+      setError(reason.message);
+      if (reason.code === 'VERIFICATION_CODE_LOCKED') setVerifyCode('');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function openVerifyScreen() {
+    changeMode('verify');
+    const hint = 'Enter your email and the six-digit code we sent, or send a new code.';
+    setMessage(hint);
+  }
+
   async function resendVerification() {
     setError('');
     setMessage('');
@@ -183,8 +236,9 @@ export default function AuthPage({ onAuthenticated, language = 'en', onLanguageC
       const data = await readResponse(await fetch('/api/auth/resend-verification', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: verificationEmail || email.trim() })
+        body: JSON.stringify({ email: email.trim() })
       }));
+      setVerifyCode('');
       setMessage(data.message);
     } catch (reason) {
       setError(reason.message);
@@ -196,6 +250,7 @@ export default function AuthPage({ onAuthenticated, language = 'en', onLanguageC
   const heading = mode === 'login' ? ['WELCOME BACK', 'Sign in to SmartPark', 'Your next parking experience starts here.']
     : mode === 'register' ? ['GET STARTED', 'Create your account', 'Create a driver account. Other roles are assigned by an administrator.']
     : mode === 'forgot' ? ['ACCOUNT RECOVERY', 'Reset your password', 'We will email a six-digit code if an active account matches your email.']
+    : mode === 'verify' ? ['VERIFY YOUR EMAIL', 'Enter your verification code', 'We emailed a six-digit code to your address. Enter it to activate your account.']
     : ['SECURE YOUR ACCOUNT', 'Choose a new password', resetMethod === 'otp' ? 'Enter the six-digit email code and choose a new password.' : 'Use a unique password of at least 6 characters.'];
 
   return (
@@ -243,21 +298,22 @@ export default function AuthPage({ onAuthenticated, language = 'en', onLanguageC
 
           {message && <div className="auth-message success" role="status"><CheckCircle2 size={17} /><span>{message}</span></div>}
           {error && <div className="auth-message error" role="alert">{error}</div>}
-          {verificationResendAvailable && <button className="auth-resend-button" type="button" disabled={busy} onClick={resendVerification}>Resend verification email</button>}
 
           <form className="auth-form" onSubmit={handleSubmit}>
             {mode === 'register' && <label className="auth-field"><span>Full name</span><input autoComplete="name" value={fullName} onChange={(event) => setFullName(event.target.value)} placeholder="Your full name" minLength={2} maxLength={120} required /></label>}
             {(mode !== 'reset' || resetMethod === 'otp') && <label className="auth-field"><span>Email address</span><input type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" maxLength={254} required={mode !== 'reset'} readOnly={mode === 'reset' && resetMethod === 'otp'} /></label>}
             {mode === 'register' && <label className="auth-field"><span>Phone number <small>Optional</small></span><input type="tel" autoComplete="tel" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="Your contact number" maxLength={30} /></label>}
+            {mode === 'verify' && <label className="auth-field"><span>Six-digit verification code</span><input aria-label="Six-digit email verification code" inputMode="numeric" autoComplete="one-time-code" autoFocus value={verifyCode} onChange={(event) => setVerifyCode(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="Enter code from your email" pattern="[0-9]{6}" minLength={6} maxLength={6} required/><small className="auth-field-hint">The code expires in 10 minutes. Check your spam or junk folder too.</small></label>}
             {mode === 'reset' && resetMethod === 'otp' && <label className="auth-field"><span>Six-digit email code</span><input aria-label="Six-digit password reset code" inputMode="numeric" autoComplete="one-time-code" value={resetToken} onChange={(event) => setResetToken(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="Enter code from your email" pattern="[0-9]{6}" minLength={6} maxLength={6} required/><small className="auth-field-hint">The code expires in 10 minutes. Check your spam or junk folder too.</small></label>}
             {mode === 'reset' && resetMethod === 'link' && <div className="auth-message success" role="status"><LockKeyhole size={16}/><span>Secure reset link detected. Choose a new password below.</span></div>}
             {['login', 'register', 'reset'].includes(mode) && <label className="auth-field"><span>{mode === 'reset' ? 'New password' : 'Password'}</span><div className="auth-password-wrap"><input type={showPassword ? 'text' : 'password'} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} value={password} onChange={(event) => setPassword(event.target.value)} placeholder={mode === 'login' ? 'Enter your password' : 'At least 6 characters'} minLength={mode === 'login' ? 1 : 6} maxLength={128} required /><button type="button" onClick={() => setShowPassword((value) => !value)} aria-label={showPassword ? 'Hide password' : 'Show password'}>{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button></div>{mode !== 'login' && <small className="auth-field-hint">Use a long, unique passphrase of 6 characters or more.</small>}</label>}
             {['register', 'reset'].includes(mode) && <label className="auth-field"><span>Confirm password</span><input type="password" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} placeholder="Enter your password again" minLength={6} maxLength={128} required /></label>}
-            <button className="auth-submit" type="submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'login' ? 'Sign in securely' : mode === 'register' ? 'Create account' : mode === 'forgot' ? 'Email me a code' : 'Update password'} {!busy && <ArrowRight size={17} />}</button>
+            <button className="auth-submit" type="submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'login' ? 'Sign in securely' : mode === 'register' ? 'Create account' : mode === 'forgot' ? 'Email me a code' : mode === 'verify' ? 'Verify email' : 'Update password'} {!busy && <ArrowRight size={17} />}</button>
           </form>
           {mode === 'reset' && resetMethod === 'otp' && <button className="auth-resend-link auth-reset-resend" type="button" disabled={busy || !email.trim()} onClick={resendPasswordResetCode}>Didn’t receive the code? Send a new one</button>}
+          {mode === 'verify' && <button className="auth-resend-link auth-reset-resend" type="button" disabled={busy || !email.trim()} onClick={resendVerification}><MailCheck size={15} aria-hidden="true" /> Didn’t receive the code? Send a new one</button>}
 
-          {mode === 'login' && <div className="auth-account-links"><button className="auth-resend-link" type="button" disabled={busy} onClick={() => changeMode('forgot')}>Forgot password?</button><button className="auth-resend-link" type="button" disabled={busy} onClick={() => { setVerificationEmail(email.trim()); setVerificationResendAvailable(true); setError(''); setMessage('Enter your email above, then request a new verification link.'); }}>Need a new verification link?</button></div>}
+          {mode === 'login' && <div className="auth-account-links"><button className="auth-resend-link" type="button" disabled={busy} onClick={() => changeMode('forgot')}>Forgot password?</button><button className="auth-resend-link" type="button" disabled={busy} onClick={openVerifyScreen}>Verify my email</button></div>}
           <p className="auth-legal">By continuing, you agree to use SmartPark in accordance with its terms and privacy policy.</p>
         </div>
       </section>

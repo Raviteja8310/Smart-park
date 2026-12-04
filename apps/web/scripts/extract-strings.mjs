@@ -109,6 +109,10 @@ function scanFile(file, { api = false } = {}) {
       const parent = p.parentPath;
       if (parent.isBinaryExpression({ operator: '+' })) return; // handled as concat
       if (api) {
+        // A message chosen with `cond ? 'a' : 'b'` counts as the property/call it belongs to.
+        let owner = parent;
+        while (owner.isConditionalExpression()) owner = owner.parentPath;
+        if (owner !== parent && owner.isObjectProperty() && ['message', 'error'].includes(owner.node.key.name ?? owner.node.key.value) && / /.test(p.node.value)) { add(p.node.value, rel); return; }
         // API: only user-visible messages: fail(res, status, CODE, 'message') / { message: '...' } / zod messages / new Error('...')
         const ok = (parent.isCallExpression() && /^(fail|Error)$/.test(parent.node.callee.name ?? '')) || (parent.isNewExpression() && parent.node.callee.name === 'Error')
           || (parent.isObjectProperty() && ['message', 'error'].includes(parent.node.key.name ?? parent.node.key.value))

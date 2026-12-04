@@ -44,7 +44,7 @@ router.get('/me', requireAuth, asyncHandler(async (req, res) => {
     `SELECT COUNT(*) AS total, SUM(status = 'qualified') AS qualified, SUM(status = 'pending') AS pending
        FROM referrals WHERE referrer_user_id = ?`, [req.user.id]
   );
-  const base = env.WEB_ORIGIN.replace(/\/$/, '');
+  const base = env.APP_PUBLIC_URL;
   return res.json({
     code,
     referralLink: `${base}/?ref=${encodeURIComponent(code)}`,

@@ -2,7 +2,7 @@ import express from 'express';
 import { fileURLToPath } from 'node:url';
 import cors from 'cors';
 import helmet from 'helmet';
-import { env } from './config/env.js';
+import { env, allowedOrigins } from './config/env.js';
 import healthRouter from './routes/health.routes.js';
 import authRouter from './routes/auth.routes.js';
 import accountRouter from './routes/account.routes.js';
@@ -37,7 +37,7 @@ const app = express();
 app.set('trust proxy', env.TRUST_PROXY_HOPS);
 app.disable('x-powered-by');
 app.use(helmet());
-app.use(cors({ origin: env.WEB_ORIGIN, credentials: true, methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] }));
+app.use(cors({ origin: allowedOrigins, credentials: true, methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] }));
 // Provider webhooks need the exact signed raw payload; register before express.json().
 app.post('/api/payments/webhook/razorpay', express.raw({ type: 'application/json', limit: '1mb' }), razorpayWebhookHandler);
 app.use(express.json({ limit: '1mb' }));

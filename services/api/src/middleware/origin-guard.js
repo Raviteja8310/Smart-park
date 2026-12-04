@@ -1,4 +1,4 @@
-import { env } from '../config/env.js';
+import { allowedOrigins } from '../config/env.js';
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
@@ -9,7 +9,7 @@ const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 export function originGuard(req, res, next) {
   if (!MUTATING_METHODS.has(req.method)) return next();
   const origin = req.get('origin');
-  if (origin && origin !== env.WEB_ORIGIN) {
+  if (origin && !allowedOrigins.includes(origin)) {
     return res.status(403).json({
       error: { code: 'ORIGIN_NOT_ALLOWED', message: 'This request origin is not allowed.' }
     });

@@ -1,0 +1,18 @@
+2362	Vérification du propriétaire approuvée
+2363	Vérification du propriétaire refusée
+2364	Annonce approuvée et publiée
+2365	Paiement vérifié et réservation confirmée
+2366	Trop de codes incorrects. Demandez un nouveau code
+2367	Ce code est incorrect. Vérifiez l'e-mail et réessayez
+2368	MODE TEST : paiement simulé encaissé et réservation confirmée
+2369	Session terminée ; le montant n'est qu'une estimation et n'a pas été débité
+2370	Paiement TEST effectué, mais la réservation doit être rapprochée manuellement
+2371	Session terminée. L'énergie consommée n'a pas été indiquée, le coût n'a donc pas pu être estimé
+2372	Demande approuvée. Le paiement est encore nécessaire pour que l'abonnement soit actif
+2373	Annonce refusée. Le propriétaire peut consulter le motif, modifier l'annonce et la soumettre à nouveau
+2374	Si le compte doit être vérifié, un nouveau lien de vérification a été envoyé à votre adresse e-mail
+2375	Compte créé. Nous avons envoyé un lien de vérification à votre adresse e-mail. Ouvrez-le pour vérifier votre compte avant de vous connecter
+2376	Le paiement a été reçu, mais la réservation n'a pas pu être confirmée automatiquement. Contactez le support pour le rapprochement
+2377	Compte créé, mais l'e-mail de vérification n'a pas pu être envoyé. Vérifiez la configuration e-mail et demandez un nouveau lien
+2378	Si un compte actif correspond à cette adresse, un code de réinitialisation à six chiffres lui a été envoyé. Le code expire dans 10 minutes
+2379	Compte créé. Vérifiez votre e-mail avant de vous connecter. En développement local, l'URL de vérification s'affiche dans le terminal de l'API

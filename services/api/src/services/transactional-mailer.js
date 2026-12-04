@@ -1,23 +1,8 @@
-import nodemailer from 'nodemailer';
 import { env } from '../config/env.js';
 import { renderTransactionalEmail } from './transactional-email.js';
+import { getSmtpTransport, mailFrom } from './smtp.js';
 
-let transport;
-function getTransport() {
-  if (!env.SMTP_HOST) return null;
-  if (!transport) {
-    transport = nodemailer.createTransport({
-      host: env.SMTP_HOST,
-      port: env.SMTP_PORT,
-      secure: env.SMTP_SECURE,
-      auth: env.SMTP_USER ? { user: env.SMTP_USER, pass: env.SMTP_PASSWORD } : undefined,
-      connectionTimeout: 15000,
-      greetingTimeout: 15000,
-      socketTimeout: 30000
-    });
-  }
-  return transport;
-}
+const getTransport = getSmtpTransport;
 
 export async function sendTransactionalEmail(record, { logger = console } = {}) {
   const rendered = renderTransactionalEmail(record.template_key, record.template_data);
@@ -30,7 +15,7 @@ export async function sendTransactionalEmail(record, { logger = console } = {}) 
     throw new Error('SMTP email delivery is not configured.');
   }
   const result = await mailTransport.sendMail({
-    from: env.MAIL_FROM,
+    from: mailFrom(),
     to: record.recipient_email,
     subject: rendered.subject,
     text: rendered.text,

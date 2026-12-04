@@ -2356,3 +2356,42 @@
 2355	No free {0} window in the next 14 days. Try a shorter duration or another space
 2356	Your selected time overlaps a reservation ({0}). Choose another time or use the next available time
 2357	This space is occupied right now, so it can only be booked from 30 minutes from now. Choose a later time or use the next available time
+2358	Bearer {0}
+2359	A valid cron secret is required
+2360	The stale-camera check could not complete
+2361	Scheduled jobs are not configured on this server
+2362	Owner verification approved
+2363	Owner verification rejected
+2364	Listing approved and published
+2365	Payment verified and reservation confirmed
+2366	Too many incorrect codes. Request a new code
+2367	That code is incorrect. Check the email and try again
+2368	TEST MODE: simulated payment captured and reservation confirmed
+2369	Session ended; amount is an estimate only and has not been charged
+2370	TEST payment completed, but the reservation needs manual reconciliation
+2371	Session ended. Entered energy was not provided, so cost could not be estimated
+2372	Request approved. Payment is still required before the pass can be considered active
+2373	Listing rejected. The owner can review the reason, update the listing and resubmit it
+2374	If the account needs verification, a new verification link has been sent to your email
+2375	Account created. We sent a verification link to your email. Open it to verify your account before signing in
+2376	Payment was received, but the reservation could not be confirmed automatically. Contact support for reconciliation
+2377	Account created, but the verification email could not be sent. Check the email configuration and request a new link
+2378	If an active account matches that email, a six-digit password reset code has been sent to it. The code expires in 10 minutes
+2379	Account created. Verify your email before signing in. In local development, the verification URL is printed in the API terminal
+2380	Verify email
+2381	Verify my email
+2382	VERIFY YOUR EMAIL
+2383	Six-digit verification code
+2384	Enter your verification code
+2385	Six-digit email verification code
+2386	Enter the six-digit code from your email
+2387	We emailed a six-digit code to your address. Enter it to activate your account
+2388	Account created. Enter the six-digit code we emailed you to verify your account
+2389	An account with this email already exists. Sign in or request a verification code
+2390	Your email is not verified yet. Enter the six-digit code from your email, or send a new code
+2391	Account created. We sent a six-digit verification code to your email. Enter it below to verify your account
+2392	If the account needs verification, a new six-digit code has been sent to your email. It expires in 10 minutes
+2393	Account created, but the verification email could not be sent. Check the email configuration and request a new code
+2394	Account created. Enter the six-digit verification code to verify your account. In local development, the code is printed in the API terminal
+2395	If the account needs verification, a new six-digit code has been sent. It expires in 10 minutes. In local development, check the API terminal
+2396	Enter your email and the six-digit code we sent, or send a new code

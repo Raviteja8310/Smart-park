@@ -7,13 +7,14 @@ import { requireAuth, clearSessionCookie, setSessionCookie, SESSION_COOKIE_NAME 
 import { createRateLimiter } from '../middleware/rate-limit.js';
 import { hashPassword, verifyPassword } from '../security/password.js';
 import { createOpaqueToken, hashOpaqueToken, readCookie } from '../security/tokens.js';
-import { sendVerificationEmail, sendPasswordResetOtpEmail } from '../services/mailer.js';
+import { sendVerificationCodeEmail, sendPasswordResetOtpEmail } from '../services/mailer.js';
 
 const router = Router();
 
 // Express 4 does not automatically forward rejected async handlers to error middleware.
 const asyncHandler = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
-const VERIFY_TTL_MS = 30 * 60 * 1000;
+const VERIFY_CODE_TTL_MS = 10 * 60 * 1000;
+const MAX_VERIFY_CODE_ATTEMPTS = 5;
 const PASSWORD_RESET_OTP_TTL_MS = 10 * 60 * 1000;
 const MAX_PASSWORD_RESET_OTP_ATTEMPTS = 5;
 const SESSION_TTL_MS = env.SESSION_TTL_HOURS * 60 * 60 * 1000;
@@ -21,6 +22,7 @@ const RATE_WINDOW_MS = 15 * 60 * 1000;
 const registerLimiter = createRateLimiter({ windowMs: RATE_WINDOW_MS, max: 6, keyPrefix: 'auth-register' });
 const loginLimiter = createRateLimiter({ windowMs: RATE_WINDOW_MS, max: 12, keyPrefix: 'auth-login' });
 const resendLimiter = createRateLimiter({ windowMs: RATE_WINDOW_MS, max: 4, keyPrefix: 'auth-resend' });
+const verifyEmailLimiter = createRateLimiter({ windowMs: RATE_WINDOW_MS, max: 10, keyPrefix: 'auth-verify-email' });
 const passwordResetLimiter = createRateLimiter({ windowMs: RATE_WINDOW_MS, max: 4, keyPrefix: 'auth-password-reset-request' });
 const passwordResetVerifyLimiter = createRateLimiter({ windowMs: RATE_WINDOW_MS, max: 10, keyPrefix: 'auth-password-reset-verify' });
 const changePasswordLimiter = createRateLimiter({ windowMs: RATE_WINDOW_MS, max: 5, keyPrefix: 'auth-change-password' });
@@ -37,7 +39,11 @@ const loginSchema = z.object({
   password: z.string().min(1).max(128)
 });
 const emailSchema = z.object({ email: z.string().trim().email().max(254) });
-const verifySchema = z.object({ token: z.string().min(30).max(200).regex(/^[A-Za-z0-9_-]+$/) });
+// New: { email, code } with the six-digit emailed code. Legacy: { token } from links sent before codes.
+const verifySchema = z.union([
+  z.object({ email: z.string().trim().email().max(254), code: z.string().trim().regex(/^[0-9]{6}$/, 'Enter the six-digit code from your email.') }),
+  z.object({ token: z.string().min(30).max(200).regex(/^[A-Za-z0-9_-]+$/) })
+]);
 const resetPasswordSchema = z.object({ token: z.string().min(6).max(200).regex(/^(?:[0-9]{6}|[A-Za-z0-9_-]{30,200})$/, 'Enter the six-digit email code.'), email: z.string().trim().email().max(254).optional(), password: z.string().min(6, 'Use at least 6 characters.').max(128) }).refine((value) => !/^[0-9]{6}$/.test(value.token) || Boolean(value.email), { message: 'Enter the email address used to request the code.', path: ['email'] });
 const changePasswordSchema = z.object({ currentPassword: z.string().min(1).max(128), newPassword: z.string().min(6, 'Use at least 6 characters.').max(128) }).strict();
 
@@ -76,24 +82,23 @@ async function audit(executor, actorId, action, entityId, metadata = {}) {
   );
 }
 
-async function createVerificationToken(executor, userId) {
-  const rawToken = createOpaqueToken(32);
-  const tokenHash = hashOpaqueToken(rawToken);
-  const expiresAt = new Date(Date.now() + VERIFY_TTL_MS);
+/** New six-digit verification code for a pending account; replaces any earlier code or link. */
+async function createVerificationCode(executor, userId) {
+  const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
   await executor.execute('DELETE FROM email_verification_tokens WHERE user_id = ?', [userId]);
   await executor.execute(
-    'INSERT INTO email_verification_tokens (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)',
-    [randomUUID(), userId, tokenHash, expiresAt]
+    'INSERT INTO email_verification_tokens (id, user_id, token_hash, expires_at, attempt_count) VALUES (?, ?, ?, ?, 0)',
+    [randomUUID(), userId, hashOpaqueToken(`${userId}:${code}`), new Date(Date.now() + VERIFY_CODE_TTL_MS)]
   );
-  return rawToken;
+  return code;
 }
 
-async function trySendVerification(email, token) {
+async function trySendVerification(email, code) {
   try {
-    await sendVerificationEmail(email, token);
-    return true;
+    // { delivered: true } when it reached the inbox; false when only printed to the dev terminal.
+    return await sendVerificationCodeEmail(email, code);
   } catch (error) {
-    // The token remains valid for resend; never log the raw token in production.
+    // A new code can be requested; never log the code in production.
     console.error('SmartPark verification email delivery failed:', error.message);
     return false;
   }
@@ -125,7 +130,7 @@ router.post('/register', registerLimiter, asyncHandler(async (req, res, next) =>
     if (existing.length) {
       await connection.rollback();
       return res.status(409).json({
-        error: { code: 'ACCOUNT_EXISTS', message: 'An account with this email already exists. Sign in or request a verification email.' }
+        error: { code: 'ACCOUNT_EXISTS', message: 'An account with this email already exists. Sign in or request a verification code.' }
       });
     }
 
@@ -158,13 +163,13 @@ router.post('/register', registerLimiter, asyncHandler(async (req, res, next) =>
       await connection.execute('INSERT INTO referrals (id, referrer_user_id, referred_user_id, referral_code) VALUES (?, ?, ?, ?)', [randomUUID(), referrerUserId, userId, referralCodeInput]);
       await audit(connection, userId, 'referral.signup_attributed', userId, { referralCode: referralCodeInput });
     }
-    verificationToken = await createVerificationToken(connection, userId);
+    verificationToken = await createVerificationCode(connection, userId);
     await audit(connection, userId, 'auth.registered', userId, { registrationMethod: 'email_password' });
     await connection.commit();
   } catch (error) {
     await connection.rollback().catch(() => {});
     if (error.code === 'ER_DUP_ENTRY') {
-      return res.status(409).json({ error: { code: 'ACCOUNT_EXISTS', message: 'An account with this email already exists. Sign in or request a verification email.' } });
+      return res.status(409).json({ error: { code: 'ACCOUNT_EXISTS', message: 'An account with this email already exists. Sign in or request a verification code.' } });
     }
     return next(error);
   } finally {
@@ -173,42 +178,84 @@ router.post('/register', registerLimiter, asyncHandler(async (req, res, next) =>
 
   const emailSent = await trySendVerification(email, verificationToken);
   return res.status(201).json({
-    message: emailSent
-      ? 'Account created. Verify your email before signing in. In local development, the verification URL is printed in the API terminal.'
-      : 'Account created, but the verification email could not be sent. Check the email configuration and request a new link.',
+    message: emailSent?.delivered
+      ? 'Account created. We sent a six-digit verification code to your email. Enter it below to verify your account.'
+      : emailSent
+        ? 'Account created. Enter the six-digit verification code to verify your account. In local development, the code is printed in the API terminal.'
+        : 'Account created, but the verification email could not be sent. Check the email configuration and request a new code.',
     verificationRequired: true,
     emailDeliveryStatus: emailSent ? 'sent_or_logged' : 'failed',
     user: { id: userId, fullName, email }
   });
 }));
 
-router.post('/verify-email', asyncHandler(async (req, res, next) => {
+router.post('/verify-email', verifyEmailLimiter, asyncHandler(async (req, res, next) => {
   const parsed = verifySchema.safeParse(req.body);
   if (!parsed.success) {
-    return res.status(400).json({ error: { code: 'INVALID_VERIFICATION_TOKEN', message: 'The verification link is invalid or has expired.' } });
+    const codeRequest = Boolean(req.body && typeof req.body === 'object' && 'code' in req.body);
+    return res.status(400).json({ error: codeRequest
+      ? { code: 'INVALID_VERIFICATION_CODE', message: 'Enter the six-digit code from your email.' }
+      : { code: 'INVALID_VERIFICATION_TOKEN', message: 'The verification link is invalid or has expired.' } });
   }
 
-  const tokenHash = hashOpaqueToken(parsed.data.token);
+  const invalidCode = { code: 'INVALID_VERIFICATION_CODE', message: 'The code is invalid, expired, or no longer available. Request a new code.' };
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
-    const [tokens] = await connection.execute(
-      'SELECT user_id FROM email_verification_tokens WHERE token_hash = ? AND expires_at > UTC_TIMESTAMP() LIMIT 1 FOR UPDATE',
-      [tokenHash]
-    );
-    if (!tokens.length) {
-      await connection.rollback();
-      return res.status(400).json({ error: { code: 'INVALID_VERIFICATION_TOKEN', message: 'The verification link is invalid or has expired. Request a new one.' } });
+    let userId;
+
+    if (parsed.data.code) {
+      const email = normalizedEmail(parsed.data.email);
+      const [users] = await connection.execute(
+        'SELECT id, account_status FROM users WHERE email = ? LIMIT 1 FOR UPDATE',
+        [email]
+      );
+      if (!users.length || users[0].account_status !== 'pending_verification') {
+        await connection.rollback();
+        return res.status(400).json({ error: invalidCode });
+      }
+      userId = users[0].id;
+      const [rows] = await connection.execute(
+        `SELECT id, token_hash, (expires_at > UTC_TIMESTAMP()) AS is_unexpired, attempt_count
+           FROM email_verification_tokens WHERE user_id = ? LIMIT 1 FOR UPDATE`,
+        [userId]
+      );
+      const record = rows[0];
+      if (!record || !Number(record.is_unexpired) || Number(record.attempt_count) >= MAX_VERIFY_CODE_ATTEMPTS) {
+        await connection.execute('DELETE FROM email_verification_tokens WHERE user_id = ?', [userId]);
+        await connection.commit();
+        return res.status(400).json({ error: invalidCode });
+      }
+      if (record.token_hash !== hashOpaqueToken(`${userId}:${parsed.data.code}`)) {
+        const nextAttempts = Number(record.attempt_count || 0) + 1;
+        const locked = nextAttempts >= MAX_VERIFY_CODE_ATTEMPTS;
+        if (locked) await connection.execute('DELETE FROM email_verification_tokens WHERE user_id = ?', [userId]);
+        else await connection.execute('UPDATE email_verification_tokens SET attempt_count = ? WHERE id = ?', [nextAttempts, record.id]);
+        await connection.commit();
+        return res.status(400).json({ error: locked
+          ? { code: 'VERIFICATION_CODE_LOCKED', message: 'Too many incorrect codes. Request a new code.' }
+          : { code: 'INVALID_VERIFICATION_CODE', message: 'That code is incorrect. Check the email and try again.' } });
+      }
+    } else {
+      // Links emailed before verification codes were introduced keep working until they expire.
+      const [tokens] = await connection.execute(
+        'SELECT user_id FROM email_verification_tokens WHERE token_hash = ? AND expires_at > UTC_TIMESTAMP() LIMIT 1 FOR UPDATE',
+        [hashOpaqueToken(parsed.data.token)]
+      );
+      if (!tokens.length) {
+        await connection.rollback();
+        return res.status(400).json({ error: { code: 'INVALID_VERIFICATION_TOKEN', message: 'The verification link is invalid or has expired. Request a new one.' } });
+      }
+      userId = tokens[0].user_id;
     }
 
-    const userId = tokens[0].user_id;
     await connection.execute(
       `UPDATE users SET account_status = 'active', email_verified_at = UTC_TIMESTAMP()
        WHERE id = ? AND account_status = 'pending_verification'`,
       [userId]
     );
     await connection.execute('DELETE FROM email_verification_tokens WHERE user_id = ?', [userId]);
-    await audit(connection, userId, 'auth.email_verified', userId, {});
+    await audit(connection, userId, 'auth.email_verified', userId, { method: parsed.data.code ? 'email_otp' : 'legacy_link' });
     await connection.commit();
     return res.status(200).json({ message: 'Your email is verified. You can now sign in.' });
   } catch (error) {
@@ -238,7 +285,7 @@ router.post('/resend-verification', resendLimiter, asyncHandler(async (req, res,
       [email]
     );
     if (users.length && users[0].account_status === 'pending_verification') {
-      tokenToSend = await createVerificationToken(connection, users[0].id);
+      tokenToSend = await createVerificationCode(connection, users[0].id);
     }
     await connection.commit();
   } catch (error) {
@@ -249,7 +296,9 @@ router.post('/resend-verification', resendLimiter, asyncHandler(async (req, res,
   }
   if (tokenToSend) await trySendVerification(email, tokenToSend);
   // Identical response prevents this endpoint being used to enumerate accounts.
-  return res.status(200).json({ message: 'If the account needs verification, a new verification link has been sent. In local development, check the API terminal.' });
+  return res.status(200).json({ message: env.SMTP_HOST
+    ? 'If the account needs verification, a new six-digit code has been sent to your email. It expires in 10 minutes.'
+    : 'If the account needs verification, a new six-digit code has been sent. It expires in 10 minutes. In local development, check the API terminal.' });
 }));
 
 router.post('/forgot-password', passwordResetLimiter, asyncHandler(async (req, res, next) => {
@@ -299,7 +348,9 @@ router.post('/forgot-password', passwordResetLimiter, asyncHandler(async (req, r
     }
   }
   // Never reveal whether an email belongs to an account.
-  return res.status(200).json({ message: 'If an active account matches that email, a six-digit password reset code has been sent. The code expires in 10 minutes. In local development, check the API terminal.' });
+  return res.status(200).json({ message: env.SMTP_HOST
+    ? 'If an active account matches that email, a six-digit password reset code has been sent to it. The code expires in 10 minutes.'
+    : 'If an active account matches that email, a six-digit password reset code has been sent. The code expires in 10 minutes. In local development, check the API terminal.' });
 }));
 
 router.post('/reset-password', passwordResetVerifyLimiter, asyncHandler(async (req, res, next) => {

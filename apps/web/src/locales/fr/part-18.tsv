@@ -1,0 +1,17 @@
+2380	Vérifier l'e-mail
+2381	Vérifier mon e-mail
+2382	VÉRIFIEZ VOTRE E-MAIL
+2383	Code de vérification à six chiffres
+2384	Saisissez votre code de vérification
+2385	Code de vérification e-mail à six chiffres
+2386	Saisissez le code à six chiffres reçu par e-mail
+2387	Nous avons envoyé un code à six chiffres à votre adresse. Saisissez-le pour activer votre compte
+2388	Compte créé. Saisissez le code à six chiffres envoyé par e-mail pour vérifier votre compte
+2389	Un compte existe déjà avec cet e-mail. Connectez-vous ou demandez un code de vérification
+2390	Votre e-mail n'est pas encore vérifié. Saisissez le code à six chiffres reçu par e-mail ou demandez-en un nouveau
+2391	Compte créé. Nous avons envoyé un code de vérification à six chiffres à votre adresse e-mail. Saisissez-le ci-dessous pour vérifier votre compte
+2392	Si le compte doit être vérifié, un nouveau code à six chiffres a été envoyé à votre adresse e-mail. Il expire dans 10 minutes
+2393	Compte créé, mais l'e-mail de vérification n'a pas pu être envoyé. Vérifiez la configuration e-mail et demandez un nouveau code
+2394	Compte créé. Saisissez le code de vérification à six chiffres pour vérifier votre compte. En développement local, le code s'affiche dans le terminal de l'API
+2395	Si le compte doit être vérifié, un nouveau code à six chiffres a été envoyé. Il expire dans 10 minutes. En développement local, consultez le terminal de l'API
+2396	Saisissez votre e-mail et le code à six chiffres envoyé, ou demandez-en un nouveau

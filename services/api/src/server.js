@@ -2,6 +2,7 @@ import app from './app.js';
 import { env } from './config/env.js';
 import { pool } from './config/database.js';
 import { startVisionStaleMonitor } from './vision/stale-monitor.js';
+import { getSmtpTransport } from './services/smtp.js';
 
 // On Vercel (VERCEL=1) the platform runs the exported Express app as a serverless function and
 // manages its lifecycle: no listener, no background timer, no signal handlers. The stale-camera
@@ -13,6 +14,12 @@ if (!process.env.VERCEL) {
   const server = app.listen(env.API_PORT, () => {
     console.log(`SmartPark API listening at http://localhost:${env.API_PORT}`);
     console.log(`Environment: ${env.NODE_ENV}`);
+    // Report email delivery problems (e.g. a revoked Gmail App Password) at startup, not at the first sign-up.
+    const smtp = getSmtpTransport();
+    if (!smtp) console.log('Email: not configured; verification and reset codes are printed in this terminal.');
+    else smtp.verify()
+      .then(() => console.log(`Email: ready (${env.SMTP_HOST} as ${env.SMTP_USER}).`))
+      .catch((error) => console.warn(`Email: login to ${env.SMTP_HOST} FAILED (${error.responseCode ?? error.code}). ${error.responseCode === 535 ? 'The Gmail App Password was rejected; create a new one at https://myaccount.google.com/apppasswords and put it in SMTP_PASSWORD in .env.' : error.message} Codes will be printed in this terminal until it works.`));
   });
 
   async function shutdown(signal) {

@@ -12,9 +12,9 @@ async function migrationFiles() {
   return (await readdir(migrationsDir)).filter((name) => /^\d{3}_.+\.sql$/.test(name)).sort();
 }
 
-test('database migration numbering is contiguous from 001 through 022', async () => {
+test('database migration numbering is contiguous from 001 through 023', async () => {
   const names = await migrationFiles();
-  assert.equal(names.length, 22);
+  assert.equal(names.length, 23);
   names.forEach((name, index) => assert.equal(Number(name.slice(0, 3)), index + 1, `Unexpected migration order at ${name}`));
 });
 

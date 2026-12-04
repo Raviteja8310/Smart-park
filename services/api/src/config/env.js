@@ -13,6 +13,9 @@ const envSchema = z.object({
   SMARTPARK_PROCESS: z.enum(['api', 'email-worker', 'sms-worker', 'operations-worker']).default('api'),
   API_PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   WEB_ORIGIN: z.string().url().default('http://127.0.0.1:5173'),
+  // Address put in emailed links (verification, referral). Set it to an address other devices can open,
+  // e.g. http://<this PC's Wi-Fi IP>:5173 on a home network or the public site URL. Defaults to WEB_ORIGIN.
+  APP_PUBLIC_URL: z.string().url().optional().or(z.literal('')),
   SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(720).default(168),
   DB_HOST: z.string().min(1).default('127.0.0.1'),
   DB_PORT: z.coerce.number().int().min(1).max(65535).default(3306),
@@ -61,6 +64,16 @@ if (!parsed.success) {
 }
 
 export const env = parsed.data;
+env.APP_PUBLIC_URL = (env.APP_PUBLIC_URL || env.WEB_ORIGIN).replace(/\/$/, '');
+/** Browser origins allowed to call the API: WEB_ORIGIN plus the origin of APP_PUBLIC_URL. */
+export const allowedOrigins = [...new Set([new URL(env.WEB_ORIGIN).origin, new URL(env.APP_PUBLIC_URL).origin])];
+
+// Local development: a Gmail SMTP block whose address or App Password has not been filled in yet
+// counts as "email not configured", so links and codes keep going to the API terminal until it is.
+if (env.NODE_ENV === 'development' && /(^|\.)(gmail|googlemail)\.com$/i.test(env.SMTP_HOST) && (!env.SMTP_USER.trim() || !env.SMTP_PASSWORD.trim())) {
+  console.warn('Gmail SMTP is set up but SMTP_USER or SMTP_PASSWORD is empty; emails will be printed in this terminal instead of sent.');
+  env.SMTP_HOST = '';
+}
 
 export function canPurchaseParking(user) {
   return env.ALLOW_DRIVER_BOOKINGS || user?.roles?.some((role) => ['host', 'admin'].includes(role));

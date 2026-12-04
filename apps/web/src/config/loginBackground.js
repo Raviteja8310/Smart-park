@@ -11,9 +11,11 @@
 export const LOGIN_BACKGROUND = 'video';
 
 export const LOGIN_VIDEO = {
-  src: '/videos/login-background.mp4',
+  // SmartPark-branded version of the garage video: the shop signs read SMARTPARK and carry the logo.
+  // The original is kept as /videos/login-background.mp4 (and login-video-poster.jpg) if you want it back.
+  src: '/videos/login-background-smartpark.mp4',
   // First frame of the video: shown while it loads, if it fails, and when motion is reduced.
-  poster: '/assets/backgrounds/login/login-video-poster.jpg',
+  poster: '/assets/backgrounds/login/login-video-poster-smartpark.jpg',
   // Which part of the frame stays in view when the panel crops the video (the cars sit just below centre).
   focus: 'center 58%',
   // Tint the SMARTPARK wordmark to match the video's lighting (false = the fixed brand colours).

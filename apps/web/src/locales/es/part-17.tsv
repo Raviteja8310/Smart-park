@@ -1,0 +1,18 @@
+2362	Verificación de propietario aprobada
+2363	Verificación de propietario rechazada
+2364	Anuncio aprobado y publicado
+2365	Pago verificado y reserva confirmada
+2366	Demasiados códigos incorrectos. Solicita un código nuevo
+2367	Ese código es incorrecto. Revisa el correo e inténtalo de nuevo
+2368	MODO DE PRUEBA: pago simulado cobrado y reserva confirmada
+2369	Sesión finalizada; el importe es solo una estimación y no se ha cobrado
+2370	Pago de PRUEBA completado, pero la reserva necesita conciliación manual
+2371	Sesión finalizada. No se indicó la energía consumida, por lo que no se pudo estimar el coste
+2372	Solicitud aprobada. Aún se requiere el pago para que el abono se considere activo
+2373	Anuncio rechazado. El propietario puede revisar el motivo, actualizar el anuncio y volver a enviarlo
+2374	Si la cuenta necesita verificación, se ha enviado un nuevo enlace de verificación a tu correo
+2375	Cuenta creada. Hemos enviado un enlace de verificación a tu correo. Ábrelo para verificar tu cuenta antes de iniciar sesión
+2376	Se recibió el pago, pero la reserva no se pudo confirmar automáticamente. Contacta con soporte para la conciliación
+2377	Cuenta creada, pero no se pudo enviar el correo de verificación. Revisa la configuración de correo y solicita un nuevo enlace
+2378	Si hay una cuenta activa con ese correo, se le ha enviado un código de seis dígitos para restablecer la contraseña. El código caduca en 10 minutos
+2379	Cuenta creada. Verifica tu correo antes de iniciar sesión. En desarrollo local, la URL de verificación se muestra en la terminal de la API
