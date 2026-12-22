@@ -12,16 +12,21 @@ const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   SMARTPARK_PROCESS: z.enum(['api', 'email-worker', 'sms-worker', 'operations-worker']).default('api'),
   API_PORT: z.coerce.number().int().min(1).max(65535).default(4000),
-  WEB_ORIGIN: z.string().url().default('http://127.0.0.1:5173'),
+  WEB_ORIGIN: z.string().url().default('http://127.0.0.1:3000'),
   // Address put in emailed links (verification, referral). Set it to an address other devices can open,
-  // e.g. http://<this PC's Wi-Fi IP>:5173 on a home network or the public site URL. Defaults to WEB_ORIGIN.
+  // e.g. http://<this PC's Wi-Fi IP>:3000 on a home network or the public site URL. Defaults to WEB_ORIGIN.
   APP_PUBLIC_URL: z.string().url().optional().or(z.literal('')),
+  // Reverse proxies in front of the API whose X-Forwarded-For entries are trusted (0 = none).
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(10).default(0),
   SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(720).default(168),
   DB_HOST: z.string().min(1).default('127.0.0.1'),
   DB_PORT: z.coerce.number().int().min(1).max(65535).default(3306),
   DB_NAME: z.string().min(1).default('smartpark'),
   DB_USER: z.string().min(1).default('smartpark_app'),
   DB_PASSWORD: z.string().default('change_this_local_password'),
+  // Hosted MySQL: encrypt the connection; DB_SSL_CA is the provider's CA certificate (PEM), if it has its own.
+  DB_SSL: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
+  DB_SSL_CA: z.string().default(''),
   SMTP_HOST: z.string().default(''),
   SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
   SMTP_SECURE: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
@@ -41,6 +46,8 @@ const envSchema = z.object({
   VISION_API_TOKEN: z.string().default(''),
   // Shared secret Vercel Cron sends as `Authorization: Bearer <CRON_SECRET>`; empty disables /api/internal.
   CRON_SECRET: z.string().default(''),
+  // Optional "Sign in with Google": the OAuth 2.0 Web client ID from Google Cloud Console (public value).
+  GOOGLE_CLIENT_ID: z.string().trim().default(''),
   ALLOW_DRIVER_BOOKINGS: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
 }).superRefine((value, ctx) => {
   for (const issue of productionConfigIssues(value)) {
@@ -66,7 +73,13 @@ if (!parsed.success) {
 export const env = parsed.data;
 env.APP_PUBLIC_URL = (env.APP_PUBLIC_URL || env.WEB_ORIGIN).replace(/\/$/, '');
 /** Browser origins allowed to call the API: WEB_ORIGIN plus the origin of APP_PUBLIC_URL. */
-export const allowedOrigins = [...new Set([new URL(env.WEB_ORIGIN).origin, new URL(env.APP_PUBLIC_URL).origin])];
+const configuredOrigins = [new URL(env.WEB_ORIGIN).origin, new URL(env.APP_PUBLIC_URL).origin];
+// Development only: http://localhost and http://127.0.0.1 are the same machine. Google sign-in accepts only
+// "localhost" as a test address, so allow the localhost/127.0.0.1 twin of each configured local origin.
+const localTwin = (origin) => (origin.includes('//127.0.0.1:') ? origin.replace('//127.0.0.1:', '//localhost:')
+  : origin.includes('//localhost:') ? origin.replace('//localhost:', '//127.0.0.1:') : origin);
+const localTwins = env.NODE_ENV === 'development' ? configuredOrigins.map(localTwin) : [];
+export const allowedOrigins = [...new Set([...configuredOrigins, ...localTwins])];
 
 // Local development: a Gmail SMTP block whose address or App Password has not been filled in yet
 // counts as "email not configured", so links and codes keep going to the API terminal until it is.

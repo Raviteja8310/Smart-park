@@ -33,6 +33,41 @@ async function requireAssignedGateAccess(connection, user, lotId) {
   if (!allowed) throw new GateError(403, 'FACILITY_ACCESS_DENIED', 'You are not assigned to operate the entrance or exit for this parking facility.');
 }
 
+// Additive: after a valid scan, ask the facility's connected gate (a physical controller or the
+// virtual gate in scripts/virtual-gate.mjs) to lift the barrier. Only devices whose adapter has
+// reported a heartbeat in the last 30 seconds receive a command, so nothing queues for an
+// unplugged gate. The command is created in the same transaction as the entry/exit record.
+async function queueGateOpen(connection, { booking, action, userId }) {
+  if (!env.GATE_DEVICE_SERVICE_TOKEN) return { queued: 0, devices: [] };
+  const supportColumn = action === 'entry' ? 'supports_entry' : 'supports_exit';
+  const [devices] = await connection.execute(
+    `SELECT id, device_name FROM gate_devices
+      WHERE parking_lot_id = ? AND device_status = 'online' AND ${supportColumn} = TRUE
+        AND last_seen_at >= DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 30 SECOND)`,
+    [booking.parking_lot_id]
+  );
+  if (!devices.length) return { queued: 0, devices: [] };
+  let plate = '';
+  if (booking.vehicle_id) {
+    const [vehicles] = await connection.execute('SELECT registration_number FROM vehicles WHERE id = ? LIMIT 1', [booking.vehicle_id]);
+    plate = vehicles[0]?.registration_number ?? '';
+  }
+  const reason = `${action === 'entry' ? 'Entry' : 'Exit'} | ${booking.booking_code} | ${plate || 'Vehicle'} | Space ${booking.slot_code}`.slice(0, 500);
+  for (const device of devices) {
+    const commandId = randomUUID();
+    await connection.execute(
+      `INSERT INTO gate_device_commands (id, gate_device_id, parking_lot_id, requested_by_user_id, command_type, reason, status, expires_at)
+       VALUES (?, ?, ?, ?, 'open', ?, 'queued', DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 60 SECOND))`,
+      [commandId, device.id, booking.parking_lot_id, userId, reason]
+    );
+    await connection.execute(
+      'INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, metadata) VALUES (?, ?, ?, ?, ?)',
+      [userId, 'gate_device.command_queued', 'gate_device_command', commandId, JSON.stringify({ deviceId: device.id, commandType: 'open', source: `gate.${action}`, bookingId: booking.id })]
+    );
+  }
+  return { queued: devices.length, devices: devices.map((device) => device.device_name) };
+}
+
 router.post('/scan', requireAuth, requireRole('attendant', 'operator', 'admin'), asyncHandler(async (req, res) => {
   const parsed = scanSchema.safeParse(req.body);
   if (!parsed.success) return fail(res, 400, 'VALIDATION_ERROR', parsed.error.issues[0]?.message ?? 'Provide a valid QR ticket and gate action.');
@@ -104,8 +139,9 @@ router.post('/scan', requireAuth, requireRole('attendant', 'operator', 'admin'),
           bookingCode: booking.booking_code, lotName: booking.parking_lot_name, slotCode: booking.slot_code
         } }
       });
+      const gate = await queueGateOpen(connection, { booking, action, userId: req.user.id });
       await connection.commit();
-      return res.json({ success: true, action, message: 'Entry authorized. The vehicle has been checked in.', session: { id: sessionId, ticketCode, status: 'parked', enteredAt: new Date().toISOString() }, booking: { id: booking.id, bookingCode: booking.booking_code, parkingLotName: booking.parking_lot_name, slotCode: booking.slot_code, status: 'checked_in' }, physicalCheckRequired: booking.physical_state === 'unknown' });
+      return res.json({ success: true, action, gate, message: 'Entry authorized. The vehicle has been checked in.', session: { id: sessionId, ticketCode, status: 'parked', enteredAt: new Date().toISOString() }, booking: { id: booking.id, bookingCode: booking.booking_code, parkingLotName: booking.parking_lot_name, slotCode: booking.slot_code, status: 'checked_in' }, physicalCheckRequired: booking.physical_state === 'unknown' });
     }
 
     if (booking.status !== 'checked_in') throw new GateError(409, 'NOT_CHECKED_IN', 'Exit requires an active parking session created by a valid entry.');
@@ -133,8 +169,9 @@ router.post('/scan', requireAuth, requireRole('attendant', 'operator', 'admin'),
         bookingCode: booking.booking_code, lotName: booking.parking_lot_name, slotCode: booking.slot_code
       } }
     });
+    const gate = await queueGateOpen(connection, { booking, action, userId: req.user.id });
     await connection.commit();
-    return res.json({ success: true, action, message: 'Exit recorded. The parking session is complete.', session: { id: session.id, ticketCode: session.ticket_code, status: 'exited', enteredAt: new Date(session.entered_at).toISOString(), exitedAt: new Date().toISOString() }, booking: { id: booking.id, bookingCode: booking.booking_code, parkingLotName: booking.parking_lot_name, slotCode: booking.slot_code, status: 'completed' } });
+    return res.json({ success: true, action, gate, message: 'Exit recorded. The parking session is complete.', session: { id: session.id, ticketCode: session.ticket_code, status: 'exited', enteredAt: new Date(session.entered_at).toISOString(), exitedAt: new Date().toISOString() }, booking: { id: booking.id, bookingCode: booking.booking_code, parkingLotName: booking.parking_lot_name, slotCode: booking.slot_code, status: 'completed' } });
   } catch (error) {
     await connection.rollback().catch(() => {});
     if (error instanceof GateError) return fail(res, error.status, error.code, error.message);

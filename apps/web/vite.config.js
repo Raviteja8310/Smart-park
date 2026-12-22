@@ -4,10 +4,10 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
 /**
- * Development only: also serve the app on this PC's Wi-Fi/LAN address (e.g. http://192.168.1.13:5173)
+ * Development only: also serve the app on this PC's Wi-Fi/LAN address (e.g. http://192.168.1.2:3000)
  * so links in verification emails open on a phone on the same Wi-Fi. The main server keeps its usual
- * address (http://127.0.0.1:5173). Each LAN address is bound separately rather than 0.0.0.0, so this
- * works even when another program already listens on 0.0.0.0:5173. Set APP_PUBLIC_URL in .env to the
+ * address (http://127.0.0.1:3000). Each LAN address is bound separately rather than 0.0.0.0, so this
+ * works even when another program already listens on 0.0.0.0:3000. Set APP_PUBLIC_URL in .env to the
  * printed address.
  */
 function lanAccess() {
@@ -37,7 +37,7 @@ function lanAccess() {
 export default defineConfig({
   plugins: [react(), lanAccess()],
   server: {
-    port: 5173,
+    port: 3000,
     strictPort: true,
     proxy: {
       '/api': {
@@ -49,7 +49,7 @@ export default defineConfig({
         changeOrigin: true
       },
       '/vision-stream': {
-        target: 'http://127.0.0.1:8000',
+        target: 'http://127.0.0.1:8001',
         changeOrigin: true
       }
     }

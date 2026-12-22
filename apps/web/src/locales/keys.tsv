@@ -2395,3 +2395,19 @@
 2394	Account created. Enter the six-digit verification code to verify your account. In local development, the code is printed in the API terminal
 2395	If the account needs verification, a new six-digit code has been sent. It expires in 10 minutes. In local development, check the API terminal
 2396	Enter your email and the six-digit code we sent, or send a new code
+2397	Device ID
+2398	Barrier opening
+2399	{0} | {1} | {2} | Space {3}
+2400	Delete {0}
+2401	Confirm delete
+2402	Account deleted
+2403	The user was not found
+2404	The account {0} has been deleted
+2405	Administrator accounts cannot be deleted
+2406	Use Delete account on your own profile to close your account
+2407	Digit {0} of {1}
+2408	Google sign-in did not load
+2409	Google sign-in is not available
+2410	Google sign-in failed. Try again
+2411	The Google sign-in response is missing
+2412	Google sign-in could not load. Check your internet connection

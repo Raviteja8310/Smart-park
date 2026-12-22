@@ -22,7 +22,7 @@ services:
       VISION_STABLE_FRAMES: ${VISION_STABLE_FRAMES:-3}
       VISION_MAX_WORKERS: ${VISION_MAX_WORKERS:-6}
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:8001:8000"
     volumes:
       - ./services/vision/sample-videos:/data/videos:ro
       - smartpark_yolo_cache:/home/smartpark/.config/Ultralytics

@@ -8,6 +8,7 @@ import { createRateLimiter } from '../middleware/rate-limit.js';
 import { hashPassword, verifyPassword } from '../security/password.js';
 import { createOpaqueToken, hashOpaqueToken, readCookie } from '../security/tokens.js';
 import { sendVerificationCodeEmail, sendPasswordResetOtpEmail } from '../services/mailer.js';
+import { verifyGoogleIdToken } from '../security/google-id-token.js';
 
 const router = Router();
 
@@ -514,6 +515,99 @@ router.post('/login', loginLimiter, asyncHandler(async (req, res, next) => {
     }
     setSessionCookie(res, rawToken, Math.floor(SESSION_TTL_MS / 1000));
     return res.status(200).json({ user: publicUser(user, roles) });
+  } catch (error) {
+    return next(error);
+  }
+}));
+
+// ---------- Sign in with Google (optional; enabled when GOOGLE_CLIENT_ID is set) ----------
+// The client ID is public (it is embedded in Google's button), so the sign-in page reads it here.
+router.get('/google/config', (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  return res.json({ enabled: Boolean(env.GOOGLE_CLIENT_ID), clientId: env.GOOGLE_CLIENT_ID || null });
+});
+
+const googleSchema = z.object({ credential: z.string().min(20).max(4096) }).strict();
+
+// Google has already confirmed the person owns this email address, so:
+// - an existing active account signs in;
+// - an account still waiting for its email code is verified and signs in;
+// - a new email gets a driver account (same as normal registration, without a password).
+router.post('/google', loginLimiter, asyncHandler(async (req, res, next) => {
+  if (!env.GOOGLE_CLIENT_ID) return res.status(503).json({ error: { code: 'GOOGLE_SIGNIN_NOT_CONFIGURED', message: 'Google sign-in is not available.' } });
+  const parsed = googleSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'The Google sign-in response is missing.' } });
+
+  let identity;
+  try {
+    identity = await verifyGoogleIdToken(parsed.data.credential, env.GOOGLE_CLIENT_ID);
+  } catch (error) {
+    const status = error.code === 'GOOGLE_KEYS_UNAVAILABLE' ? 503 : 401;
+    return res.status(status).json({ error: { code: error.code || 'GOOGLE_TOKEN_INVALID', message: error.code ? error.message : 'Google sign-in failed. Try again.' } });
+  }
+  const email = normalizedEmail(identity.email);
+
+  try {
+    const connection = await pool.getConnection();
+    let user;
+    let created = false;
+    try {
+      await connection.beginTransaction();
+      const [rows] = await connection.execute(
+        'SELECT id, full_name, email, phone, account_status, email_verified_at FROM users WHERE email = ? LIMIT 1 FOR UPDATE',
+        [email]
+      );
+      user = rows[0];
+      if (user && !['active', 'pending_verification'].includes(user.account_status)) {
+        await connection.rollback();
+        return res.status(403).json({ error: { code: 'ACCOUNT_UNAVAILABLE', message: 'This account is unavailable. Contact support if you believe this is an error.' } });
+      }
+      if (user && user.account_status === 'pending_verification') {
+        await connection.execute("UPDATE users SET account_status = 'active', email_verified_at = COALESCE(email_verified_at, UTC_TIMESTAMP()) WHERE id = ?", [user.id]);
+        await connection.execute('DELETE FROM email_verification_tokens WHERE user_id = ?', [user.id]);
+        await audit(connection, user.id, 'auth.email_verified', user.id, { method: 'google' });
+        user = { ...user, account_status: 'active', email_verified_at: user.email_verified_at ?? new Date() };
+      }
+      if (!user) {
+        const userId = randomUUID();
+        const fallbackName = email.split('@')[0].replace(/[._-]+/g, ' ').trim();
+        const rawName = (identity.name || fallbackName).trim().slice(0, 120);
+        const fullName = rawName.length >= 2 ? rawName : 'SmartPark driver';
+        // Unusable random password: the account signs in with Google (or after "Forgot password").
+        const passwordHash = await hashPassword(randomBytes(48).toString('base64url'));
+        const [driverRoles] = await connection.execute('SELECT id FROM roles WHERE role_key = ? LIMIT 1', ['driver']);
+        if (!driverRoles.length) throw new Error('Required driver role is missing. Apply the initial database migration.');
+        await connection.execute(
+          `INSERT INTO users (id, full_name, email, password_hash, phone, account_status, email_verified_at)
+           VALUES (?, ?, ?, ?, NULL, 'active', UTC_TIMESTAMP())`,
+          [userId, fullName, email, passwordHash]
+        );
+        await connection.execute('INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)', [userId, driverRoles[0].id]);
+        await connection.execute('INSERT INTO referral_codes (user_id, code) VALUES (?, ?)', [userId, `SP${randomBytes(5).toString('hex').toUpperCase()}`]);
+        await audit(connection, userId, 'auth.registered', userId, { method: 'google' });
+        user = { id: userId, full_name: fullName, email, phone: null, account_status: 'active', email_verified_at: new Date() };
+        created = true;
+      }
+
+      const rawToken = createOpaqueToken(32);
+      const ip = typeof req.ip === 'string' ? req.ip.slice(0, 45) : null;
+      const agent = String(req.get('user-agent') ?? '').slice(0, 255) || null;
+      await connection.execute(
+        `INSERT INTO user_sessions (id, user_id, token_hash, expires_at, last_seen_at, ip_address, user_agent)
+         VALUES (?, ?, ?, ?, UTC_TIMESTAMP(), ?, ?)`,
+        [randomUUID(), user.id, hashOpaqueToken(rawToken), new Date(Date.now() + SESSION_TTL_MS), ip, agent]
+      );
+      await audit(connection, user.id, 'auth.login', user.id, { method: 'google' });
+      await connection.commit();
+      const roles = await getRoles(pool, user.id);
+      setSessionCookie(res, rawToken, Math.floor(SESSION_TTL_MS / 1000));
+      return res.status(created ? 201 : 200).json({ user: publicUser(user, roles), created });
+    } catch (error) {
+      await connection.rollback().catch(() => {});
+      throw error;
+    } finally {
+      connection.release();
+    }
   } catch (error) {
     return next(error);
   }

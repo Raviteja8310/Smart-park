@@ -135,7 +135,7 @@ Release hardening and production deployment instructions: `README.md#documentati
    npm run dev
    ```
 
-6. Open http://127.0.0.1:5173. The API health check is http://127.0.0.1:4000/api/health.
+6. Open http://127.0.0.1:3000. The API health check is http://127.0.0.1:4000/api/health.
 
 ## Authentication flow in local development
 
@@ -429,7 +429,7 @@ pip install -r requirements-yolo.txt
 Keep the Python virtual environment active and start the service in this terminal:
 
 ```powershell
-python -m uvicorn smartpark_vision.main:app --host 127.0.0.1 --port 8000
+python -m uvicorn smartpark_vision.main:app --host 127.0.0.1 --port 8001
 ```
 
 Or run `npm run vision:dev` from the project root after activating the vision virtual environment. Start the Node API and web app separately with `npm run dev` from another terminal. Check vision health at `http://127.0.0.1:8000/health`.
@@ -1124,7 +1124,7 @@ The current qualification rule awards INR 100 in internal credits to each party 
 - Availability is conservative: only open, known-empty, currently unreserved slots are reported available. Camera observations and reservations remain separate states.
 
 ## Development URLs
-- Web: http://127.0.0.1:5173
+- Web: http://127.0.0.1:3000
 - API: http://127.0.0.1:4000
 - API health: http://127.0.0.1:4000/api/health
 
@@ -1746,7 +1746,7 @@ Start the API and frontend in one terminal:
 npm run dev
 ```
 
-The API defaults to `http://127.0.0.1:4000`; the Vite development server defaults to `http://127.0.0.1:5173`.
+The API defaults to `http://127.0.0.1:4000`; the Vite development server defaults to `http://127.0.0.1:3000`.
 
 ## 2. Automated tests
 

@@ -145,7 +145,7 @@ const deleteSchema = z.object({
 }).strict();
 
 /** Things that must be finished before an account can be closed, each with a user-facing reason. */
-async function findBlockers(executor, userId, roles) {
+export async function findBlockers(executor, userId, roles, { forAdmin = false } = {}) {
   const checks = [
     ['ACTIVE_BOOKINGS', 'You have a current or upcoming booking. Cancel it or wait until it has ended.',
       `SELECT COUNT(*) AS n FROM bookings WHERE user_id = ? AND end_at > UTC_TIMESTAMP() AND status IN ('held','pending_payment','confirmed','checked_in')`],
@@ -161,9 +161,17 @@ async function findBlockers(executor, userId, roles) {
       `SELECT COUNT(*) AS n FROM parking_lots WHERE owner_user_id = ? AND facility_status <> 'archived'`]
   ];
   const blockers = [];
+  const adminWording = {
+    ACTIVE_BOOKINGS: 'This user has a current or upcoming booking. It must be cancelled or ended first.',
+    PARKED_NOW: 'A vehicle is still checked in on one of this user\'s bookings.',
+    ACTIVE_CHARGING: 'This user has a charging session in progress.',
+    OPEN_REFUNDS: 'This user has a refund request that is still being processed.',
+    OPEN_PAYOUTS: 'This user has an open payout request.',
+    OWNS_FACILITIES: 'This user still owns parking facilities that are not archived.'
+  };
   for (const [code, message, sql] of checks) {
     const [rows] = await executor.execute(sql, [userId]);
-    if (Number(rows[0].n) > 0) blockers.push({ code, message });
+    if (Number(rows[0].n) > 0) blockers.push({ code, message: forAdmin ? adminWording[code] : message });
   }
   if (roles.includes('admin')) {
     const [rows] = await executor.execute(
@@ -173,6 +181,39 @@ async function findBlockers(executor, userId, roles) {
     if (Number(rows[0].n) === 0) blockers.push({ code: 'LAST_ADMIN', message: 'You are the only administrator. Give another account the administrator role first.' });
   }
   return blockers;
+}
+
+/**
+ * Closes and anonymizes an account inside the caller's transaction (used by self-service deletion
+ * and by administrators). Personal data is wiped, sign-in becomes impossible and every session ends;
+ * bookings and payments stay linked to the anonymized row for financial records.
+ */
+export async function anonymizeAccount(connection, userId) {
+  // An unusable random password: nobody (including the former owner) can sign in again.
+  const lockedHash = await hashPassword(randomBytes(48).toString('base64url'));
+  const shortId = userId.replaceAll('-', '').slice(0, 12);
+  await connection.execute(
+    `UPDATE users SET full_name = 'Deleted user', email = ?, phone = NULL, password_hash = ?, account_status = 'deleted',
+            avatar_storage_name = NULL, avatar_updated_at = NULL, email_verified_at = NULL WHERE id = ?`,
+    [`deleted-${shortId}@deleted.smartpark.invalid`, lockedHash, userId]
+  );
+  // Vehicles stay linked to past bookings, but the registration plate is personal data.
+  await connection.execute(
+    "UPDATE vehicles SET registration_number = CONCAT('DEL-', UPPER(SUBSTRING(REPLACE(id, '-', ''), 1, 16))) WHERE owner_user_id = ?",
+    [userId]
+  );
+  await connection.execute('DELETE FROM parking_favorites WHERE user_id = ?', [userId]);
+  await connection.execute('DELETE FROM parking_search_history WHERE user_id = ?', [userId]);
+  await connection.execute('DELETE FROM user_notification_preferences WHERE user_id = ?', [userId]);
+  await connection.execute("UPDATE corporate_members SET status = 'inactive' WHERE user_id = ?", [userId]);
+  await connection.execute('DELETE FROM password_reset_tokens WHERE user_id = ?', [userId]);
+  await connection.execute('DELETE FROM email_verification_tokens WHERE user_id = ?', [userId]);
+  await connection.execute('DELETE FROM user_sessions WHERE user_id = ?', [userId]);
+}
+
+/** Deletes a stored profile photo file after the account change has been committed. */
+export async function removeAvatarFile(storageName) {
+  if (storageName) await removeFile(storedPath(storageName));
 }
 
 router.get('/delete-check', requireAuth, asyncHandler(async (req, res) => {
@@ -190,9 +231,6 @@ router.post('/delete', deleteLimiter, requireAuth, asyncHandler(async (req, res)
     return fail(res, 400, 'CURRENT_PASSWORD_INVALID', 'Your current password is incorrect.');
   }
 
-  // An unusable random password: nobody (including the former owner) can sign in again.
-  const lockedHash = await hashPassword(randomBytes(48).toString('base64url'));
-  const shortId = req.user.id.replaceAll('-', '').slice(0, 12);
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
@@ -202,23 +240,7 @@ router.post('/delete', deleteLimiter, requireAuth, asyncHandler(async (req, res)
       await connection.rollback();
       return fail(res, 409, 'ACCOUNT_DELETION_BLOCKED', blockers[0].message, { blockers });
     }
-    await connection.execute(
-      `UPDATE users SET full_name = 'Deleted user', email = ?, phone = NULL, password_hash = ?, account_status = 'deleted',
-              avatar_storage_name = NULL, avatar_updated_at = NULL, email_verified_at = NULL WHERE id = ?`,
-      [`deleted-${shortId}@deleted.smartpark.invalid`, lockedHash, req.user.id]
-    );
-    // Vehicles stay linked to past bookings, but the registration plate is personal data.
-    await connection.execute(
-      "UPDATE vehicles SET registration_number = CONCAT('DEL-', UPPER(SUBSTRING(REPLACE(id, '-', ''), 1, 16))) WHERE owner_user_id = ?",
-      [req.user.id]
-    );
-    await connection.execute('DELETE FROM parking_favorites WHERE user_id = ?', [req.user.id]);
-    await connection.execute('DELETE FROM parking_search_history WHERE user_id = ?', [req.user.id]);
-    await connection.execute('DELETE FROM user_notification_preferences WHERE user_id = ?', [req.user.id]);
-    await connection.execute("UPDATE corporate_members SET status = 'inactive' WHERE user_id = ?", [req.user.id]);
-    await connection.execute('DELETE FROM password_reset_tokens WHERE user_id = ?', [req.user.id]);
-    await connection.execute('DELETE FROM email_verification_tokens WHERE user_id = ?', [req.user.id]);
-    await connection.execute('DELETE FROM user_sessions WHERE user_id = ?', [req.user.id]);
+    await anonymizeAccount(connection, req.user.id);
     await audit(connection, req.user.id, 'user.account.deleted', { selfService: true });
     await connection.commit();
   } catch (error) {

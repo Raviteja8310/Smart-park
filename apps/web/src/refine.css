@@ -303,3 +303,23 @@ html:not(.sp-dark-theme) .sp-chip.reserved { color: var(--amber-700); }
 
 /* Logo mark: the transparent logo sits directly on the surface — no black tile, frame or glow, in either theme. */
 .sp-logo-gif, html:not(.sp-dark-theme) .sp-logo-gif { background: transparent; box-shadow: none; border-radius: 0; overflow: visible; }
+
+/* One-time code: six separate boxes (sign-in page verification and password reset) */
+.auth-otp { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; max-width: 360px; }
+.auth-otp input {
+  width: 100%; min-width: 0; height: 54px; padding: 0; text-align: center;
+  font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums;
+  color: var(--color-text); background: var(--color-surface);
+  border: 1px solid var(--color-primary-border); border-radius: var(--radius-md);
+  outline: none; caret-color: var(--green-400); transition: border-color .15s, box-shadow .15s;
+}
+.auth-otp input:focus { border-color: var(--green-400); box-shadow: 0 0 0 3px #42ad8024; }
+.auth-otp input.filled { border-color: color-mix(in srgb, var(--green-400) 60%, var(--color-primary-border)); }
+.auth-otp input:disabled { opacity: .6; }
+@media (max-width: 380px) { .auth-otp { gap: 6px; } .auth-otp input { height: 48px; font-size: 20px; } }
+
+/* Sign in with Google (shown only when GOOGLE_CLIENT_ID is configured) */
+.auth-google { display: grid; gap: 14px; margin-top: 16px; }
+.auth-divider { display: flex; align-items: center; gap: 12px; color: var(--color-text-subtle); font-size: var(--text-xs); text-transform: uppercase; letter-spacing: .08em; }
+.auth-divider::before, .auth-divider::after { content: ''; flex: 1; height: 1px; background: var(--color-border); }
+.auth-google-button { display: flex; justify-content: center; min-height: 44px; width: 100%; }

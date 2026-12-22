@@ -30,7 +30,9 @@ const routerMounts = [
   ['/api/operations', 'operationsRouter', 'operations.routes.js'],
   ['/api/notifications', 'notificationsRouter', 'notifications.routes.js'],
   ['/api/financial', 'financialRouter', 'financial.routes.js'],
-  ['/api/engagement', 'engagementRouter', 'engagement.routes.js']
+  ['/api/engagement', 'engagementRouter', 'engagement.routes.js'],
+  ['/api/account', 'accountRouter', 'account.routes.js'],
+  ['/api/internal', 'internalRouter', 'internal.routes.js']
 ];
 
 function escapeRegex(value) {

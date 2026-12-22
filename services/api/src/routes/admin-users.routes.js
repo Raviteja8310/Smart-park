@@ -2,12 +2,13 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { pool } from '../config/database.js';
 import { requireAuth, requireRole } from '../middleware/authenticate.js';
+import { anonymizeAccount, findBlockers, removeAvatarFile } from './account.routes.js';
 
 const router = Router();
 const asyncHandler = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 const fail = (res, status, code, message) => res.status(status).json({ error: { code, message } });
 const searchSchema = z.object({ q: z.string().trim().max(120).optional().default(''), status: z.enum(['all','active','pending_verification','suspended','deleted']).optional().default('all'), limit: z.coerce.number().int().min(1).max(100).default(25), offset: z.coerce.number().int().min(0).max(1000000).default(0) });
-const updateSchema = z.object({ fullName: z.string().trim().min(2).max(120).optional(), phone: z.string().trim().max(30).nullable().optional(), accountStatus: z.enum(['active','suspended','pending_verification','deleted']).optional() }).strict().refine((value) => Object.keys(value).length > 0, 'Provide at least one field to update.');
+const updateSchema = z.object({ fullName: z.string().trim().min(2).max(120).optional(), phone: z.string().trim().max(30).nullable().optional(), accountStatus: z.enum(['active','suspended','pending_verification']).optional() }).strict().refine((value) => Object.keys(value).length > 0, 'Provide at least one field to update.');
 const selfSchema = z.object({ fullName: z.string().trim().min(2).max(120).optional(), phone: z.string().trim().max(30).nullable().optional() }).strict().refine((value) => Object.keys(value).length > 0, 'Provide a name or phone number to update.');
 async function audit(executor, actorId, action, entityId, metadata = {}) {
   await executor.execute('INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, metadata) VALUES (?, ?, ?, ?, ?)', [actorId, action, 'user', entityId, JSON.stringify(metadata)]);
@@ -82,6 +83,7 @@ router.get('/', requireAuth, requireRole('admin'), asyncHandler(async (req, res)
   const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
   const filters = [`(? = '' OR u.full_name LIKE ? OR u.email LIKE ? OR COALESCE(u.phone,'') LIKE ?)`];
   const params = [q, like, like, like];
+  filters.push("u.account_status <> 'deleted'");
   if (status !== 'all') { filters.push('u.account_status = ?'); params.push(status); }
   const where = filters.join(' AND ');
   const [count] = await pool.execute(`SELECT COUNT(*) total FROM users u WHERE ${where}`, params);
@@ -147,6 +149,40 @@ router.patch('/:userId', requireAuth, requireRole('admin'), asyncHandler(async (
   finally { connection.release(); }
   const [rows] = await pool.execute(`${userSelect} WHERE u.id=? GROUP BY u.id,u.full_name,u.email,u.phone,u.account_status,u.email_verified_at,u.created_at LIMIT 1`, [id.data]);
   return res.json({ user: publicUser(rows[0]), message: 'User updated.' });
+}));
+
+// Administrator deletes another user's account. Administrator accounts are protected and cannot be
+// deleted here. The account is anonymized exactly like self-service deletion and then no longer
+// appears in the user list.
+router.delete('/:userId', requireAuth, requireRole('admin'), asyncHandler(async (req, res) => {
+  const id = z.string().uuid().safeParse(req.params.userId);
+  if (!id.success) return fail(res, 400, 'INVALID_ID', 'The user identifier is invalid.');
+  if (id.data === req.user.id) return fail(res, 409, 'CANNOT_DELETE_SELF', 'Use Delete account on your own profile to close your account.');
+  const connection = await pool.getConnection();
+  let avatar = null;
+  let deletedEmail = '';
+  try {
+    await connection.beginTransaction();
+    const [users] = await connection.execute("SELECT id, email, account_status, avatar_storage_name FROM users WHERE id=? AND account_status <> 'deleted' FOR UPDATE", [id.data]);
+    if (!users.length) { await connection.rollback(); return fail(res, 404, 'USER_NOT_FOUND', 'The user was not found.'); }
+    const [roleRows] = await connection.execute('SELECT r.role_key FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=?', [id.data]);
+    const roles = roleRows.map((row) => row.role_key);
+    if (roles.includes('admin')) { await connection.rollback(); return fail(res, 403, 'ADMIN_ACCOUNT_PROTECTED', 'Administrator accounts cannot be deleted.'); }
+    const blockers = await findBlockers(connection, id.data, roles, { forAdmin: true });
+    if (blockers.length) { await connection.rollback(); return fail(res, 409, 'ACCOUNT_DELETION_BLOCKED', blockers[0].message); }
+    avatar = users[0].avatar_storage_name;
+    deletedEmail = users[0].email;
+    await anonymizeAccount(connection, id.data);
+    await audit(connection, req.user.id, 'admin.user_deleted', id.data, { roles });
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback().catch(() => {});
+    throw error;
+  } finally {
+    connection.release();
+  }
+  await removeAvatarFile(avatar);
+  return res.json({ deletedUserId: id.data, message: `The account ${deletedEmail} has been deleted.` });
 }));
 
 export default router;

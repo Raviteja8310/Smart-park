@@ -3,6 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { dirname, resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import mysql from 'mysql2/promise';
+import { databaseSslOptions } from '../config/database-ssl.js';
 import { env } from '../config/env.js';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
@@ -135,7 +136,8 @@ const BASELINE_REQUIREMENTS = [
     { table: 'notifications', column: 'next_attempt_at' },
     { table: 'notifications', column: 'delivery_locked_until' }
   ], enumValues: [{ table: 'notifications', column: 'delivery_status', values: ['sending'] }] },
-  { version: 22, columns: [{ table: 'users', column: 'avatar_storage_name' }, { table: 'users', column: 'avatar_updated_at' }] }
+  { version: 22, columns: [{ table: 'users', column: 'avatar_storage_name' }, { table: 'users', column: 'avatar_updated_at' }] },
+  { version: 23, columns: [{ table: 'email_verification_tokens', column: 'attempt_count' }] }
 ];
 
 function migrationVersion(name) {
@@ -274,6 +276,7 @@ try {
     database: env.DB_NAME,
     user: env.DB_USER,
     password: env.DB_PASSWORD,
+    ...databaseSslOptions(env),
     multipleStatements: true,
     timezone: 'Z'
   });

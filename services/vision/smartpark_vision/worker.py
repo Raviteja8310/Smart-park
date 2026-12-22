@@ -105,7 +105,7 @@ class CameraWorker(threading.Thread):
             color = {"empty": (45, 195, 105), "occupied": (55, 65, 230), "unknown": (30, 185, 230)}.get(state, (30, 185, 230))
             cv2.polylines(output, [polygon], True, color, 3, cv2.LINE_AA)
             x = int(sum(p[0] for p in pts) / len(pts)); y = int(sum(p[1] for p in pts) / len(pts))
-            label = f"{region.get('slotCode', slot_id[:6])} · {state.upper()}"
+            label = f"{region.get('slotCode', slot_id[:6])} - {state.upper()}"
             cv2.rectangle(output, (max(0, x - 6), max(0, y - 21)), (min(w - 1, x + max(76, len(label) * 8)), y + 3), color, -1)
             cv2.putText(output, label, (max(0, x), max(14, y - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (255, 255, 255), 1, cv2.LINE_AA)
         return output

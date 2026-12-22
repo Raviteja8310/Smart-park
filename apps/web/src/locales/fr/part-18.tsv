@@ -15,3 +15,18 @@
 2394	Compte créé. Saisissez le code de vérification à six chiffres pour vérifier votre compte. En développement local, le code s'affiche dans le terminal de l'API
 2395	Si le compte doit être vérifié, un nouveau code à six chiffres a été envoyé. Il expire dans 10 minutes. En développement local, consultez le terminal de l'API
 2396	Saisissez votre e-mail et le code à six chiffres envoyé, ou demandez-en un nouveau
+2397	ID de l’appareil
+2398	Ouverture de la barrière
+2400	Supprimer {0}
+2401	Confirmer la suppression
+2402	Compte supprimé
+2403	Utilisateur introuvable
+2404	Le compte {0} a été supprimé
+2405	Les comptes administrateur ne peuvent pas être supprimés
+2406	Utilisez Supprimer le compte sur votre propre profil pour fermer votre compte
+2407	Chiffre {0} sur {1}
+2408	La connexion Google ne s’est pas chargée
+2409	La connexion Google n’est pas disponible
+2410	La connexion Google a échoué. Réessayez
+2411	La réponse de connexion Google est manquante
+2412	Impossible de charger la connexion Google. Vérifiez votre connexion internet

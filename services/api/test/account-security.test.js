@@ -39,7 +39,7 @@ test('password change is located on profile; forgot password uses the email-code
   const [profile, authPage, settings] = await Promise.all([
     read('apps/web/src/components/AccountPages.jsx'),
     read('apps/web/src/components/AuthPage.jsx'),
-    read('apps/web/src/App.jsx')
+    read('apps/web/src/components/shell/Topbar.jsx')
   ]);
   assert.match(profile, /Change password/);
   assert.match(profile, /\/api\/auth\/change-password/);
@@ -47,7 +47,7 @@ test('password change is located on profile; forgot password uses the email-code
   assert.match(authPage, /Six-digit email code/);
   assert.match(authPage, /autoComplete="one-time-code"/);
   assert.match(authPage, /\/api\/auth\/forgot-password/);
-  assert.match(settings, /sp-theme-toggle/);
+  assert.match(settings, /onClick=\{onToggleTheme\}/);
   assert.match(profile, /sp-theme-option/);
   assert.match(profile, /Restore defaults/);
   assert.match(profile, /Export/);
