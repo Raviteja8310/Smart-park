@@ -147,7 +147,8 @@ const BASELINE_REQUIREMENTS = [
   { version: 26, tables: ['wallet_topups', 'wallet_withdrawals', 'host_shares', 'corporate_invoices', 'push_subscriptions'], columns: [
     { table: 'ev_charging_sessions', column: 'payment_status' }
   ], enumValues: [{ table: 'bookings', column: 'status', values: ['no_show'] }] },
-  { version: 27, columns: [{ table: 'ev_chargers', column: 'slot_id' }] }
+  { version: 27, columns: [{ table: 'ev_chargers', column: 'slot_id' }] },
+  { version: 28, columns: [{ table: 'rate_limit_buckets', column: 'bucket_key' }] }
 ];
 
 function migrationVersion(name) {

@@ -53,6 +53,8 @@ const envSchema = z.object({
   ANPR_AUTO_GATE: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
   ANPR_AUTO_MIN_CONFIDENCE: z.coerce.number().min(0.5).max(1).default(0.9),
   // Web push keys from `npm run vapid:keys --workspace @smartpark/api`; empty disables push.
+  // Unset means "database" in production and "memory" elsewhere.
+  RATE_LIMIT_STORE: z.enum(['', 'memory', 'database']).default('').transform((value) => value || (process.env.NODE_ENV === 'production' ? 'database' : 'memory')),
   VAPID_PUBLIC_KEY: z.string().default(''),
   VAPID_PRIVATE_KEY: z.string().default(''),
   VAPID_SUBJECT: z.string().default('mailto:admin@smartpark.local'),

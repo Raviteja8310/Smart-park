@@ -11,7 +11,8 @@ import './page-motion.css';
 import './refine.css';
 import './micro.js';
 
-if ('serviceWorker' in navigator && import.meta.env.PROD) {
+// The worker caches nothing, so it is safe in development too, where push can then be tried.
+if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
 }
 
