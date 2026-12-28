@@ -6,6 +6,7 @@ import { requireAuth, requireRole } from '../middleware/authenticate.js';
 import { normalizeRevenueRows, normalizeStatusFilter, resolveDateRange } from '../operations/reporting.js';
 import { createNotification } from '../services/notifications.js';
 import { buildBookingDemandForecast } from '../operations/forecasting.js';
+import { estimateCharge } from '../overstay/overstay.js';
 
 const router = Router();
 const asyncHandler = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -130,7 +131,7 @@ async function refreshSystemAlerts(user) {
   const [cameraRows] = await pool.execute(
     `SELECT c.id, c.parking_lot_id, c.name, c.status, c.last_frame_at, c.stale_after_seconds, l.name AS lot_name
        FROM cameras c JOIN parking_lots l ON l.id=c.parking_lot_id
-      WHERE c.status <> 'disabled'
+      WHERE c.stream_reference IS NOT NULL AND c.status <> 'disabled'
         AND (c.status='offline' OR c.last_frame_at IS NULL
              OR c.last_frame_at < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL c.stale_after_seconds SECOND))${activeLotFilter}`,
     scopeParams
@@ -266,6 +267,50 @@ router.get('/summary', requireAuth, requireRole(...managementRoles), asyncHandle
       criticalAlerts: Number(alertRow?.critical_alerts || 0),
       revenue30Days: revenueRows.map((row) => ({ currency: row.currency, amount: Number(row.amount || 0), paymentCount: Number(row.payment_count || 0) }))
     }
+  });
+}));
+
+// Cameras, space states and current overstays for the live monitoring view.
+router.get('/live', requireAuth, requireRole(...alertRoles), asyncHandler(async (req, res) => {
+  const scope = lotScope(req.user, 'l');
+  const [cameras] = await pool.execute(
+    `SELECT c.id,c.name,c.status,c.stream_reference,c.last_frame_at,l.name AS lot_name,
+            COUNT(s.id) AS mapped_spaces,
+            COALESCE(SUM(s.physical_state='occupied'),0) AS occupied_spaces,
+            COALESCE(SUM(s.physical_state='unknown'),0) AS unknown_spaces
+       FROM cameras c JOIN parking_lots l ON l.id=c.parking_lot_id
+       LEFT JOIN camera_slot_regions r ON r.camera_id=c.id AND r.is_active=TRUE
+       LEFT JOIN parking_slots s ON s.id=r.slot_id
+      WHERE c.stream_reference IS NOT NULL${scope.sql}
+      GROUP BY c.id,c.name,c.status,c.stream_reference,c.last_frame_at,l.name ORDER BY l.name,c.name`,
+    scope.params
+  );
+  const [overstays] = await pool.execute(
+    `SELECT oi.id,oi.detected_by,oi.detected_at,b.booking_code,b.end_at,b.currency,b.pricing_snapshot,
+            l.name AS lot_name,p.slot_code,p.physical_state,v.registration_number
+       FROM overstay_incidents oi
+       JOIN bookings b ON b.id=oi.booking_id
+       JOIN parking_lots l ON l.id=oi.parking_lot_id
+       JOIN parking_slots p ON p.id=oi.slot_id
+       LEFT JOIN vehicles v ON v.id=b.vehicle_id
+      WHERE oi.status='active'${scope.sql} ORDER BY b.end_at LIMIT 100`,
+    scope.params
+  );
+  res.set('Cache-Control', 'no-store');
+  return res.json({
+    cameras: cameras.map((row) => ({
+      id: row.id, name: row.name, status: row.status, parkingLotName: row.lot_name, lastFrameAt: row.last_frame_at,
+      browserSource: row.stream_reference === 'browser://camera',
+      mappedSpaces: Number(row.mapped_spaces), occupiedSpaces: Number(row.occupied_spaces), unknownSpaces: Number(row.unknown_spaces)
+    })),
+    overstays: overstays.map((row) => {
+      const charge = estimateCharge(row, new Date());
+      return {
+        id: row.id, bookingCode: row.booking_code, parkingLotName: row.lot_name, slotCode: row.slot_code,
+        vehicleRegistration: row.registration_number, endAt: row.end_at, detectedBy: row.detected_by,
+        cameraState: row.physical_state, minutesOverdue: charge.minutesOverdue, currency: row.currency, estimatedCharge: charge.amount
+      };
+    })
   });
 }));
 
@@ -468,7 +513,7 @@ router.post('/alerts/:alertId/resolve', requireAuth, requireRole('host', 'operat
 
   if (alert.source_type === 'camera' && alert.source_id) {
     const [cameras] = await pool.execute(
-      'SELECT status, last_frame_at, stale_after_seconds FROM cameras WHERE id=? LIMIT 1', [alert.source_id]
+      'SELECT status, last_frame_at, stale_after_seconds FROM cameras WHERE id=? AND stream_reference IS NOT NULL LIMIT 1', [alert.source_id]
     );
     const camera = cameras[0];
     if (camera && camera.status !== 'disabled') {

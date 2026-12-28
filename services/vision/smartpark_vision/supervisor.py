@@ -12,6 +12,8 @@ from typing import Any
 import httpx
 
 from .detector import YoloVehicleDetector
+from .plate_recognition import PlateRecognitionService
+from .training import CameraTrainingManager
 from .worker import CameraWorker
 
 log = logging.getLogger("smartpark.vision.supervisor")
@@ -19,18 +21,22 @@ log = logging.getLogger("smartpark.vision.supervisor")
 
 class CameraSupervisor:
     def __init__(self, *, api_url: str, token: str, media_root: Path, allow_rtsp: bool,
-                 poll_seconds: int, detection_stride: int, stable_frames: int,
-                 heartbeat_seconds: int, max_workers: int, model_path: str):
+                 poll_seconds: int, detection_interval_seconds: float, stable_frames: int,
+                 heartbeat_seconds: int, max_workers: int, model_path: str, training_root: Path,
+                 motorcycle_model_path: str | None = None):
         self.api_url = api_url.rstrip("/")
         self.token = token
         self.media_root = media_root
         self.allow_rtsp = allow_rtsp
         self.poll_seconds = max(3, poll_seconds)
-        self.detection_stride = max(1, detection_stride)
+        self.detection_interval_seconds = max(0.1, float(detection_interval_seconds))
         self.stable_frames = max(1, stable_frames)
         self.heartbeat_seconds = max(3, heartbeat_seconds)
         self.max_workers = max(1, max_workers)
-        self.model = YoloVehicleDetector(model_path)
+        self.model = YoloVehicleDetector(model_path, classifier_root=training_root,
+                                         motorcycle_model_path=motorcycle_model_path)
+        self.training = CameraTrainingManager(training_root, self.model.load_slot_classifier)
+        self.plate_recognition = PlateRecognitionService(self.api_url, token)
         self._workers: dict[str, CameraWorker] = {}
         self._fingerprints: dict[str, str] = {}
         self._stop = threading.Event()
@@ -107,7 +113,7 @@ class CameraSupervisor:
                     media_root=self.media_root,
                     allow_rtsp=self.allow_rtsp,
                     model=self.model,
-                    detection_stride=self.detection_stride,
+                    detection_interval_seconds=self.detection_interval_seconds,
                     stable_frames=self.stable_frames,
                     heartbeat_seconds=self.heartbeat_seconds,
                 )
@@ -123,3 +129,35 @@ class CameraSupervisor:
     def get_worker(self, camera_id: str) -> CameraWorker | None:
         with self._lock:
             return self._workers.get(camera_id)
+
+    def process_browser_frame(self, camera_id: str, frame) -> bool:
+        worker = self.get_worker(camera_id)
+        if worker is None or not worker.is_alive():
+            return False
+        return worker.process_browser_frame(frame)
+
+    def save_training_example(self, camera_id: str, slot_id: str, state: str, frame):
+        worker = self.get_worker(camera_id)
+        if worker is None:
+            raise ValueError("This camera is not active in the vision service.")
+        region = next((item for item in worker.config.get("regions", []) if str(item.get("slotId")) == slot_id), None)
+        if region is None:
+            raise ValueError("The selected parking slot is not mapped to this camera.")
+        return self.training.save_example(camera_id, slot_id, state, frame, region["points"])
+
+    def training_status(self, camera_id: str):
+        return self.training.status(camera_id)
+
+    def train_camera(self, camera_id: str):
+        return self.training.start_training(camera_id)
+
+    def scan_plates(self, camera_id: str, frame):
+        worker = self.get_worker(camera_id)
+        if worker is None or not worker.is_alive():
+            raise ValueError("This camera is not active in the vision service.")
+        if is_browser_source(worker.config.get("streamReference", "")):
+            try:
+                worker.process_browser_frame(frame)
+            except RuntimeError as exc:
+                log.warning("Camera %s slot detection skipped during plate scan: %s", camera_id, exc)
+        return self.plate_recognition.scan(camera_id, frame)

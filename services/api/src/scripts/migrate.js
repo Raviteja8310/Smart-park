@@ -137,7 +137,17 @@ const BASELINE_REQUIREMENTS = [
     { table: 'notifications', column: 'delivery_locked_until' }
   ], enumValues: [{ table: 'notifications', column: 'delivery_status', values: ['sending'] }] },
   { version: 22, columns: [{ table: 'users', column: 'avatar_storage_name' }, { table: 'users', column: 'avatar_updated_at' }] },
-  { version: 23, columns: [{ table: 'email_verification_tokens', column: 'attempt_count' }] }
+  { version: 23, columns: [{ table: 'email_verification_tokens', column: 'attempt_count' }] },
+  { version: 24, tables: ['wallet_accounts', 'wallet_transactions'], columns: [
+    { table: 'overstay_incidents', column: 'charge_amount' }, { table: 'overstay_incidents', column: 'detected_by' }
+  ] },
+  { version: 25, columns: [{ table: 'cameras', column: 'detector_config' }], enumValues: [
+    { table: 'cameras', column: 'detector_mode', values: ['yolo', 'upj'] }
+  ] },
+  { version: 26, tables: ['wallet_topups', 'wallet_withdrawals', 'host_shares', 'corporate_invoices', 'push_subscriptions'], columns: [
+    { table: 'ev_charging_sessions', column: 'payment_status' }
+  ], enumValues: [{ table: 'bookings', column: 'status', values: ['no_show'] }] },
+  { version: 27, columns: [{ table: 'ev_chargers', column: 'slot_id' }] }
 ];
 
 function migrationVersion(name) {
@@ -162,7 +172,8 @@ async function listMigrations() {
   }
   return Promise.all(names.map(async (name) => {
     const content = await readFile(join(migrationsDir, name), 'utf8');
-    return { name, version: migrationVersion(name), content, checksum: checksum(content) };
+    // Git may check files out with CRLF line endings; that is not a change to the migration.
+    return { name, version: migrationVersion(name), content, checksum: checksum(content.replace(/\r\n/g, '\n')), rawChecksum: checksum(content) };
   }));
 }
 
@@ -233,7 +244,7 @@ async function runMigrations(connection, migrations) {
   for (const [index, migration] of migrations.entries()) {
     const existing = history.get(migration.name);
     if (existing) {
-      if (existing.checksum !== migration.checksum) {
+      if (existing.checksum !== migration.checksum && existing.checksum !== migration.rawChecksum) {
         throw new Error(`Migration ${migration.name} has changed since it was recorded. Never edit an applied migration; create a new numbered migration instead.`);
       }
       continue;

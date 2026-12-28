@@ -303,6 +303,10 @@ html:not(.sp-dark-theme) .sp-chip.reserved { color: var(--amber-700); }
 
 /* Logo mark: the transparent logo sits directly on the surface — no black tile, frame or glow, in either theme. */
 .sp-logo-gif, html:not(.sp-dark-theme) .sp-logo-gif { background: transparent; box-shadow: none; border-radius: 0; overflow: visible; }
+/* The car in the mark is white, so light surfaces keep the video's navy behind it. */
+html:not(.sp-dark-theme) .sp-logo-gif { background: #060c1f; border-radius: 12px; box-shadow: 0 0 0 3px #060c1f; }
+.sp-sidebar .sp-logo { gap: 8px; }
+html:not(.sp-dark-theme) .auth-story .sp-logo-gif, html:not(.sp-dark-theme) .sp-boot .sp-logo-gif { background: transparent; box-shadow: none; }
 
 /* One-time code: six separate boxes (sign-in page verification and password reset) */
 .auth-otp { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; max-width: 360px; }

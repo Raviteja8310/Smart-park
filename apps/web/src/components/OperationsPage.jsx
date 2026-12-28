@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import LiveMonitoring from './LiveMonitoring.jsx';
 import {
   Activity, AlertCircle, AlertTriangle, BellRing, Building2, CheckCircle2,
   CircleDollarSign, Clock3, RefreshCw, ShieldAlert, Siren, TrendingUp, WifiOff
@@ -200,6 +201,7 @@ export default function OperationsPage({ currentUser }) {
       <p className="sp-ops-footnote">This estimates booking starts, not live physical occupancy. It is a planning signal, not an AI or sensor-based guarantee.</p>
     </article>
 
+    <LiveMonitoring />
     <article className="sp-ops-panel sp-ops-alerts-panel">
       <div className="sp-ops-panel-head sp-ops-alerts-head"><div><p className="section-kicker">ACTION CENTER</p><h2><BellRing size={19} /> Operational alerts</h2><p className="muted-copy">Camera health, unmatched plate candidates, overstays, gate failures, and payment reconciliation alerts are generated from current system records.</p></div>
         <label className="sp-ops-alert-filter">Show<select value={alertStatus} onChange={(event) => setAlertStatus(event.target.value)}><option value="open">Open</option><option value="acknowledged">Acknowledged</option><option value="resolved">Resolved</option><option value="all">All alerts</option></select></label>

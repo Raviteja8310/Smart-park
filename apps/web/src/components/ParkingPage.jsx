@@ -640,7 +640,7 @@ export default function ParkingPage({ mode = 'discover', currentUser, onViewBook
       const data = await apiRequest('/api/bookings', { method: 'POST', body: JSON.stringify(payload) });
       setActiveHold(data.booking);
       setBookingQuote(null);
-      setNotice(`Temporary hold ${data.booking.bookingCode} created. Payment is not complete.`);
+      setNotice(data.booking.status === 'confirmed' ? data.message : `Temporary hold ${data.booking.bookingCode} created. Payment is not complete.`);
       const [slotData, lotData] = await Promise.all([
         apiRequest(`/api/parking/lots/${selectedLot.id}/slots`),
         apiRequest(`/api/parking/lots/${selectedLot.id}`)

@@ -20,6 +20,7 @@ const routerMounts = [
   ['/api/charging', 'chargingRouter', 'charging.routes.js'],
   ['/api/parking', 'parkingRouter', 'parking.routes.js'],
   ['/api/bookings', 'bookingsRouter', 'bookings.routes.js'],
+  ['/api/wallet', 'walletRouter', 'wallet.routes.js'],
   ['/api/payments', 'paymentsRouter', 'payments.routes.js'],
   ['/api/gate', 'gateRouter', 'gate.routes.js'],
   ['/api/gate-hardware', 'gateHardwareRouter', 'gate-hardware.routes.js'],

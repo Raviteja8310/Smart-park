@@ -42,6 +42,20 @@ const envSchema = z.object({
   RAZORPAY_KEY_ID: z.string().default(''),
   RAZORPAY_KEY_SECRET: z.string().default(''),
   RAZORPAY_WEBHOOK_SECRET: z.string().default(''),
+  // Share of a cancelled paid booking that the platform keeps; the rest goes to the driver's wallet.
+  PLATFORM_FEE_PERCENT: z.coerce.number().min(0).max(100).default(10),
+  // Overstay: free minutes after the booked end, then the booked hourly rate times this multiplier.
+  OVERSTAY_GRACE_MINUTES: z.coerce.number().int().min(1).max(120).default(10),
+  OVERSTAY_RATE_MULTIPLIER: z.coerce.number().min(0).max(10).default(1.5),
+  // A paid booking with no entry is closed as a no-show this long after its end.
+  NO_SHOW_AFTER_MINUTES: z.coerce.number().int().min(15).max(24 * 60).default(60),
+  // Let number-plate recognition check vehicles in and out. Off by default: a copied plate would pass.
+  ANPR_AUTO_GATE: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
+  ANPR_AUTO_MIN_CONFIDENCE: z.coerce.number().min(0.5).max(1).default(0.9),
+  // Web push keys from `npm run vapid:keys --workspace @smartpark/api`; empty disables push.
+  VAPID_PUBLIC_KEY: z.string().default(''),
+  VAPID_PRIVATE_KEY: z.string().default(''),
+  VAPID_SUBJECT: z.string().default('mailto:admin@smartpark.local'),
   QR_SIGNING_SECRET: z.string().min(32).default('local-development-only-smartpark-qr-secret-change-before-deployment'),
   VISION_API_TOKEN: z.string().default(''),
   // Shared secret Vercel Cron sends as `Authorization: Bearer <CRON_SECRET>`; empty disables /api/internal.

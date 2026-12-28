@@ -8,7 +8,7 @@ export async function runVisionStaleCheck(pool, { staleSeconds = 90, logger = co
   const [cameras] = await pool.execute(`
     SELECT id, last_frame_at, last_seen_at
       FROM cameras
-     WHERE status = 'online' AND last_seen_at IS NOT NULL
+    WHERE stream_reference IS NOT NULL AND status = 'online' AND last_seen_at IS NOT NULL
        AND last_seen_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? SECOND)
      LIMIT 100
   `, [staleSeconds]);
@@ -16,7 +16,7 @@ export async function runVisionStaleCheck(pool, { staleSeconds = 90, logger = co
     const [updated] = await pool.execute(`
       UPDATE cameras SET status = 'offline',
              last_error = COALESCE(last_error, 'No camera heartbeat received before the stale timeout.')
-       WHERE id = ? AND status = 'online'
+      WHERE id = ? AND status = 'online' AND stream_reference IS NOT NULL
          AND last_seen_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? SECOND)
     `, [camera.id, staleSeconds]);
     if (!updated.affectedRows) continue;
@@ -30,7 +30,7 @@ export async function runVisionStaleCheck(pool, { staleSeconds = 90, logger = co
         SELECT 1 FROM camera_slot_regions r
         JOIN cameras c ON c.id = r.camera_id
          WHERE r.slot_id = ? AND r.is_active = TRUE AND c.id <> ?
-           AND c.status = 'online' AND c.last_seen_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? SECOND)
+           AND c.stream_reference IS NOT NULL AND c.status = 'online' AND c.last_seen_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? SECOND)
          LIMIT 1
       `, [mapping.slot_id, camera.id, staleSeconds]);
       if (healthySources.length) continue;

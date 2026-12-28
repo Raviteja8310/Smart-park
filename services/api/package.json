@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "vapid:keys": "node src/scripts/generate-vapid-keys.js",
     "dev": "nodemon src/server.js",
     "start": "node src/server.js",
     "test": "node --test",

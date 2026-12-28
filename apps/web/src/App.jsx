@@ -35,6 +35,8 @@ const AdminDashboard = lazy(() => import('./components/AdminDashboard.jsx'));
 const OwnerVerificationPage = lazy(() => import('./components/OwnerVerificationPage.jsx'));
 const AdminPromotionsPage = lazy(() => import('./components/AdminPromotionsPage.jsx'));
 const SubscriptionsPage = lazy(() => import('./components/SubscriptionsPage.jsx'));
+const PlatformEarnings = lazy(() => import('./components/PlatformEarnings.jsx'));
+const WithdrawalQueue = lazy(() => import('./components/WithdrawalQueue.jsx'));
 const CorporateEvPage = lazy(() => import('./components/CorporateEvPage.jsx'));
 const PlateRecognitionPage = lazy(() => import('./components/PlateRecognitionPage.jsx'));
 const GateHardwarePage = lazy(() => import('./components/GateHardwarePage.jsx'));
@@ -363,7 +365,7 @@ export default function App() {
   if (!currentUser && showLanding) return <Suspense fallback={<div style={{ minHeight: '100vh', background: '#050505' }} />}><LandingPage onLogin={() => openAuth(SIGN_IN_HASH)} onGetStarted={() => openAuth(SIGN_UP_HASH)} /></Suspense>;
   if (!currentUser) return <MotionConfig reducedMotion={reduceMotionPref ? 'always' : 'user'}><AuthPage onAuthenticated={setCurrentUser} language={language} onLanguageChange={handleLanguageChange} initialMode={window.location.hash === SIGN_UP_HASH ? 'register' : 'login'} onBrandClick={openLanding} /></MotionConfig>;
 
-  const page = activeNav === 'Admin console' && isAdmin ? <AdminDashboard overview={parkingOverview} onNavigate={navigate} />
+  const page = activeNav === 'Admin console' && isAdmin ? <><AdminDashboard overview={parkingOverview} onNavigate={navigate} /><PlatformEarnings /></>
     : activeNav === 'User management' && isAdmin ? <AdminUsersPage currentUser={currentUser} />
     : activeNav === 'Owner verification' && canHost ? <OwnerVerificationPage currentUser={currentUser} />
     : activeNav === 'Promotions' && isAdmin ? <AdminPromotionsPage />
@@ -385,7 +387,7 @@ export default function App() {
     : activeNav === 'Camera detection' && canSeeVision ? <VisionPage currentUser={currentUser} />
     : activeNav === 'Plate recognition' && canSeeVision ? <PlateRecognitionPage />
     : activeNav === 'Operations' && canOperate ? <OperationsPage currentUser={currentUser} />
-    : activeNav === 'Finance review' && isAdmin ? <FinancialOperationsPage currentUser={currentUser} />
+    : activeNav === 'Finance review' && isAdmin ? <><PlatformEarnings /><FinancialOperationsPage currentUser={currentUser} /><WithdrawalQueue /></>
     : activeNav === 'Notifications' ? <NotificationsPage />
     : <OverviewDashboard parkingOverview={parkingOverview} overviewError={overviewError} displayName={displayName} isManagement={isManagement} recentBookings={recentBookings} recentBookingsLoading={recentBookingsLoading} recentBookingsError={recentBookingsError} onNavigate={navigate} translate={t} />;
 

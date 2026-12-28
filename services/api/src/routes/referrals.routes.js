@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { pool } from '../config/database.js';
 import { env } from '../config/env.js';
 import { requireAuth } from '../middleware/authenticate.js';
+import { applyWalletEntry, settleHostShares } from '../wallet/wallet.js';
 
 const router = Router();
 const asyncHandler = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -51,7 +52,7 @@ router.get('/me', requireAuth, asyncHandler(async (req, res) => {
     rewardPolicy: { amount: REWARD_AMOUNT, currency: 'INR', qualification: 'Both accounts receive SmartPark referral credits after the referred driver completes a paid parking session.' },
     summary: { totalReferrals: Number(counts[0]?.total ?? 0), qualifiedReferrals: Number(counts[0]?.qualified ?? 0), pendingReferrals: Number(counts[0]?.pending ?? 0), availableCredits: Number(rewardRows[0]?.available ?? 0), reversedCredits: Number(rewardRows[0]?.reversed ?? 0), rewardCount: Number(rewardRows[0]?.reward_count ?? 0) },
     referrals: rows.map((row) => ({ id: row.id, referredName: row.referred_name, status: row.status, createdAt: row.created_at, qualifiedAt: row.qualified_at })),
-    note: 'Referral credits are an internal ledger balance, not cash and not currently withdrawable.'
+    note: 'Move credits to your wallet to spend them on parking. Referral credit cannot be withdrawn as cash.'
   });
 }));
 
@@ -64,9 +65,26 @@ router.get('/rewards', requireAuth, asyncHandler(async (req, res) => {
   return res.json({ rewards: rows.map((row) => ({ id: row.id, amount: Number(row.reward_amount), currency: row.currency, status: row.status, createdAt: row.created_at, referralStatus: row.referral_status })) });
 }));
 
+router.post('/redeem', requireAuth, asyncHandler(async (req, res) => {
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [rewards] = await connection.execute("SELECT id, reward_amount, currency FROM referral_rewards WHERE beneficiary_user_id = ? AND status = 'available' FOR UPDATE", [req.user.id]);
+    if (!rewards.length) { await connection.rollback(); return fail(res, 409, 'NO_CREDIT', 'You have no referral credit to move.'); }
+    for (const reward of rewards) {
+      await applyWalletEntry(connection, { userId: req.user.id, currency: reward.currency, type: 'referral_reward', amount: Number(reward.reward_amount), key: `referral:${reward.id}`, description: 'Referral credit' });
+      await connection.execute("UPDATE referral_rewards SET status = 'redeemed' WHERE id = ?", [reward.id]);
+    }
+    await settleHostShares(connection, req.user.id);
+    await connection.commit();
+    return res.json({ message: 'Referral credit moved to your wallet.' });
+  } catch (error) { await connection.rollback().catch(() => {}); throw error; }
+  finally { connection.release(); }
+}));
+
 export async function qualifyReferralForCompletedBooking(executor, booking) {
   const [payments] = await executor.execute(
-    `SELECT p.id FROM payments p WHERE p.booking_id = ? AND p.status = 'paid' AND p.verified_at IS NOT NULL LIMIT 1`, [booking.id]
+    `SELECT p.id FROM payments p WHERE p.booking_id = ? AND p.status = 'paid' AND p.amount > 0 AND p.verified_at IS NOT NULL LIMIT 1`, [booking.id]
   );
   if (!payments.length) return false;
   const [refunds] = await executor.execute(

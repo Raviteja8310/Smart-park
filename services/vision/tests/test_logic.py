@@ -39,10 +39,15 @@ class StabilizerTests(unittest.TestCase):
         changes = state.update({"slot-a": ("empty", 0.8)})
         self.assertEqual(changes[0]["observedState"], "empty")
 
-    def test_unknown_does_not_falsely_advance_empty_state(self):
+    def test_unknown_transition_clears_old_state_only_after_stability_window(self):
         state = OccupancyStabilizer(["slot-a"], stable_frames=2)
         state.update({"slot-a": ("empty", 0.8)})
+        state.update({"slot-a": ("empty", 0.8)})
+        state.update({"slot-a": ("empty", 0.8)})
+        self.assertEqual(state.current_states()["slot-a"], "empty")
         self.assertEqual(state.update({"slot-a": ("unknown", None)}), [])
+        changes = state.update({"slot-a": ("unknown", None)})
+        self.assertEqual(changes[0]["observedState"], "unknown")
         self.assertEqual(state.current_states()["slot-a"], "unknown")
         self.assertEqual(state.update({"slot-a": ("empty", 0.8)}), [])
         self.assertEqual(state.update({"slot-a": ("empty", 0.8)})[0]["observedState"], "empty")

@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ConfirmationAnimation } from './animations/ParkingAnimations.jsx';
+import WalletPanel from './WalletPanel.jsx';
 
 async function apiRequest(path, options = {}) {
   const response = await fetch(path, {
@@ -68,13 +69,18 @@ export default function BookingsPage({ currentUser }) {
   const [mockCheckout, setMockCheckout] = useState(null);
   const [ticketModal, setTicketModal] = useState(null);
   const [ticketLoadingId, setTicketLoadingId] = useState('');
+  const [wallet, setWallet] = useState({ balances: [], transactions: [] });
 
   const reload = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const data = await apiRequest('/api/bookings/mine?limit=100');
+      const [data, walletData] = await Promise.all([
+        apiRequest('/api/bookings/mine?limit=100'),
+        apiRequest('/api/wallet').catch(() => ({ balances: [], transactions: [] }))
+      ]);
       setBookings(data.bookings ?? []);
+      setWallet(walletData);
     } catch (requestError) {
       setError(requestError.message || 'Unable to load your bookings.');
     } finally {
@@ -85,15 +91,51 @@ export default function BookingsPage({ currentUser }) {
   useEffect(() => { reload(); }, [reload, currentUser?.id]);
 
   async function cancelBooking(booking) {
-    if (!window.confirm(`Cancel reservation hold ${booking.bookingCode}?`)) return;
     setBusyId(booking.id); setError(''); setNotice('');
     try {
+      let question = `Cancel reservation hold ${booking.bookingCode}?`;
+      if (booking.status === 'confirmed') {
+        const quote = await apiRequest(`/api/bookings/${booking.id}/cancellation-quote`);
+        question = `Cancel booking ${booking.bookingCode}?\n\nPaid: ${money(quote.paidAmount, quote.currency)}\nPlatform fee kept (${quote.feePercent}%): ${money(quote.platformFee, quote.currency)}\nRefund to your wallet: ${money(quote.refundAmount, quote.currency)}`;
+      }
+      if (!window.confirm(question)) return;
       const data = await apiRequest(`/api/bookings/${booking.id}/cancel`, { method: 'POST', body: JSON.stringify({}) });
       setNotice(data.message ?? 'Reservation hold cancelled.');
       await reload();
     } catch (requestError) {
       setError(requestError.message || 'Could not cancel this booking.');
     } finally { setBusyId(''); }
+  }
+
+  async function extendBooking(booking) {
+    const answer = window.prompt('How many extra minutes? (steps of 15)', '60');
+    if (answer === null) return;
+    setBusyId(booking.id); setError(''); setNotice('');
+    try {
+      const body = JSON.stringify({ minutes: Number(answer) });
+      const quote = await apiRequest(`/api/bookings/${booking.id}/extension-quote`, { method: 'POST', body });
+      if (!window.confirm(`Extend until ${dateTime(quote.newEndAt)} for ${money(quote.totalAmount, quote.currency)} from your wallet?`)) return;
+      const data = await apiRequest(`/api/bookings/${booking.id}/extend`, { method: 'POST', body });
+      setNotice(data.message);
+      await reload();
+    } catch (requestError) {
+      setError(requestError.message || 'Could not extend this booking.');
+    } finally { setBusyId(''); }
+  }
+
+  const balanceIn = (currency) => wallet.balances.find((item) => item.currency === currency)?.balance ?? 0;
+
+  async function payWithWallet(booking) {
+    if (!window.confirm(`Pay ${money(booking.totalAmount, booking.currency)} for ${booking.bookingCode} from your wallet?`)) return;
+    setPaymentActionId(booking.id); setError(''); setNotice('');
+    try {
+      const result = await apiRequest('/api/wallet/pay', { method: 'POST', body: JSON.stringify({ bookingId: booking.id }) });
+      setNotice(result.message);
+      setConfirmedAt(Date.now());
+      await reload();
+    } catch (requestError) {
+      setError(requestError.message || 'The wallet payment could not be completed.');
+    } finally { setPaymentActionId(''); }
   }
 
   async function beginPayment(booking) {
@@ -205,12 +247,14 @@ export default function BookingsPage({ currentUser }) {
         <article><span>Confirmed / checked in</span><strong>{confirmedCount}</strong><small>QR tickets available</small></article>
       </div>
 
+      <WalletPanel wallet={wallet} onChange={reload} onError={setError} onNotice={setNotice} />
+
       <article className="sp-panel">
         <div className="sp-panel-header"><div><p className="sp-kicker">YOUR RESERVATIONS</p><h2>Booking history</h2><p>In development, test payment is simulated locally and does not charge real money. Production checkout requires provider verification.</p></div><CalendarClock size={20} /></div>
         <div className="sp-booking-filter-row">
           <label>Filter by status
             <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
-              <option value="all">All statuses</option><option value="held">Held — awaiting payment</option><option value="pending_payment">Pending payment</option><option value="confirmed">Confirmed</option><option value="checked_in">Checked in</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option><option value="expired">Expired</option><option value="payment_failed">Payment requires review</option>
+              <option value="all">All statuses</option><option value="held">Held — awaiting payment</option><option value="pending_payment">Pending payment</option><option value="confirmed">Confirmed</option><option value="checked_in">Checked in</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option><option value="expired">Expired</option><option value="payment_failed">Payment requires review</option><option value="no_show">No-show</option>
             </select>
           </label>
           <span className="sp-muted">{filtered.length} {filtered.length === 1 ? 'booking' : 'bookings'}</span>
@@ -233,8 +277,11 @@ export default function BookingsPage({ currentUser }) {
                 <div className="sp-booking-row-amount"><strong>{money(booking.totalAmount, booking.currency)}</strong><small>Includes configured fees and tax</small>
                   {['held', 'pending_payment'].includes(booking.status) && <div className="sp-booking-action-stack">
                     <button className="sp-button primary" disabled={paymentActionId === booking.id} onClick={() => beginPayment(booking)}>{paymentActionId === booking.id ? <LoaderCircle className="sp-spin" size={14} /> : <CreditCard size={14} />} Pay now</button>
+                    {balanceIn(booking.currency) >= booking.totalAmount && booking.totalAmount > 0 && <button className="sp-button secondary" disabled={paymentActionId === booking.id} onClick={() => payWithWallet(booking)}>Pay from wallet</button>}
                     <button className="sp-button ghost danger-text" disabled={busyId === booking.id || paymentActionId === booking.id} onClick={() => cancelBooking(booking)}>{busyId === booking.id ? <LoaderCircle className="sp-spin" size={14} /> : <XCircle size={14} />} Cancel hold</button>
                   </div>}
+                  {booking.status === 'confirmed' && new Date(booking.startAt).getTime() > Date.now() && <button className="sp-button ghost danger-text" disabled={busyId === booking.id} onClick={() => cancelBooking(booking)}>{busyId === booking.id ? <LoaderCircle className="sp-spin" size={14} /> : <XCircle size={14} />} Cancel booking</button>}
+                  {['confirmed', 'checked_in'].includes(booking.status) && <button className="sp-button secondary" disabled={busyId === booking.id} onClick={() => extendBooking(booking)}><Clock3 size={14} /> Extend time</button>}
                   {['confirmed', 'checked_in'].includes(booking.status) && <button className="sp-button secondary" onClick={() => showTicket(booking)} disabled={ticketLoadingId === booking.id}>{ticketLoadingId === booking.id ? <LoaderCircle className="sp-spin" size={14} /> : <QrCode size={14} />} View entry QR</button>}
                 </div>
               </article>

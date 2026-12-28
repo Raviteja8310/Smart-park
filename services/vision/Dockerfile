@@ -5,7 +5,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     VISION_HOST=0.0.0.0 \
     VISION_PORT=8000 \
-    VISION_MEDIA_ROOT=/data/videos
+    VISION_MEDIA_ROOT=/data/videos \
+    XDG_CACHE_HOME=/data/alpr-cache
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ffmpeg libglib2.0-0 libgl1 libgomp1 \
@@ -19,7 +20,8 @@ RUN if [ "$INSTALL_YOLO" = "true" ]; then \
       pip install --no-cache-dir -r requirements.txt; \
     fi
 COPY smartpark_vision ./smartpark_vision
-RUN mkdir -p /data/videos
-VOLUME ["/data/videos"]
+COPY models ./models
+RUN mkdir -p /data/videos /data/training /data/alpr-cache
+VOLUME ["/data/videos", "/data/training", "/data/alpr-cache"]
 EXPOSE 8000
 CMD ["uvicorn", "smartpark_vision.main:app", "--host", "0.0.0.0", "--port", "8000"]

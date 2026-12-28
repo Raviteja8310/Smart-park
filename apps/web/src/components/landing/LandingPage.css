@@ -23,6 +23,7 @@
   --slp-body: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --slp-ease: cubic-bezier(0.16, 1, 0.3, 1);
   --slp-gutter: clamp(20px, 5vw, 48px);
+  --slp-zoom: 1;
 
   position: relative;
   min-height: 100vh;
@@ -96,7 +97,9 @@ html:has(.slp) { background: #050505; scrollbar-color: #3a3a3e #050505; scroll-p
 .slp-nav-inner { display: flex; align-items: center; gap: 24px; max-width: 1240px; height: 72px; margin-inline: auto; padding-inline: var(--slp-gutter); }
 .slp-nav-brand { text-decoration: none; margin-right: auto; }
 .slp-brand { display: inline-flex; align-items: center; gap: 10px; }
-.slp-brand img { width: 38px; height: 38px; mix-blend-mode: screen; }
+.slp-brand img { width: 46px; height: 36px; flex-shrink: 0; }
+.slp-brand-text { display: grid; gap: 3px; line-height: 1; }
+.slp-brand-tagline { font-size: 8.5px; font-weight: 700; letter-spacing: 0.16em; color: var(--slp-paper-3); white-space: nowrap; }
 .slp-brand-name { font-family: var(--slp-display); font-stretch: 125%; font-weight: 800; font-size: 1.05rem; letter-spacing: 0.06em; text-transform: uppercase; }
 .slp-nav-links { display: flex; align-items: center; gap: 4px; }
 .slp-nav-link { position: relative; padding: 8px 12px; color: var(--slp-paper-2); font-size: 0.92rem; font-weight: 600; text-decoration: none; transition: color 0.2s; }
@@ -113,7 +116,7 @@ html:has(.slp) { background: #050505; scrollbar-color: #3a3a3e #050505; scroll-p
 .slp-mobile-actions .slp-btn--quiet { border-color: var(--slp-rule-strong); }
 
 /* Hero */
-.slp-hero { position: relative; isolation: isolate; display: flex; flex-direction: column; justify-content: flex-end; min-height: 100vh; min-height: 100svh; padding: 112px 0 clamp(40px, 7vh, 72px); }
+.slp-hero { position: relative; isolation: isolate; display: flex; flex-direction: column; justify-content: flex-end; min-height: calc(100vh / var(--slp-zoom)); min-height: calc(100svh / var(--slp-zoom)); padding: 112px 0 clamp(40px, 7vh, 72px); }
 .slp-hero-media { position: absolute; inset: 0; z-index: -1; overflow: hidden; background: #050505 url('/assets/landing/hero-poster.jpg') center 38% / cover no-repeat; }
 .slp-hero-backdrop { position: absolute; inset: 0; }
 .slp-hero-video { width: 100%; height: 100%; object-fit: cover; object-position: center 38%; }
@@ -159,18 +162,23 @@ html:has(.slp) { background: #050505; scrollbar-color: #3a3a3e #050505; scroll-p
   .slp-hero-media::after { background: linear-gradient(90deg, #050505 0%, rgba(5, 5, 5, 0.86) 34%, rgba(5, 5, 5, 0.35) 70%, rgba(5, 5, 5, 0.6) 100%), linear-gradient(to top, #050505 0%, rgba(5, 5, 5, 0) 24%); }
   .slp-hero-frame {
     display: block; position: absolute; z-index: 1;
-    right: max(var(--slp-gutter), calc((100vw - 1240px) / 2 + 48px));
+    right: max(var(--slp-gutter), calc((100vw / var(--slp-zoom) - 1240px) / 2 + 48px));
     top: 50%; translate: 0 -46%;
-    width: min(31vw, 420px, calc((100svh - 150px) * 0.5625));
+    width: min(31vw / var(--slp-zoom), 420px, calc((100svh / var(--slp-zoom) - 150px) * 0.5625));
     aspect-ratio: 9 / 16;
     border: 1px solid var(--slp-rule-strong); border-radius: 10px; overflow: hidden;
     box-shadow: 0 40px 80px -30px rgba(0, 0, 0, 0.9), 0 0 0 10px rgba(5, 5, 5, 0.55);
     animation: slp-frame-in 1.3s var(--slp-ease) both 0.25s;
   }
   .slp-hero-frame-video { width: 100%; height: 100%; object-fit: cover; }
-  .slp-hero-copy { padding-right: calc(var(--slp-gutter) + min(31vw, 420px) + 56px); }
+  .slp-hero-copy { padding-right: calc(var(--slp-gutter) + min(31vw / var(--slp-zoom), 420px) + 56px); }
   .slp-video-toggle { z-index: 3; }
 }
+
+/* The layout is 1240px wide; larger windows scale it up to fill the screen. */
+@media (min-width: 1440px) and (min-height: 660px) { .slp { --slp-zoom: 1.15; zoom: var(--slp-zoom); } }
+@media (min-width: 1800px) and (min-height: 820px) { .slp { --slp-zoom: 1.4; } }
+@media (min-width: 2400px) and (min-height: 1150px) { .slp { --slp-zoom: 1.85; } }
 
 /* Sections */
 .slp-section { position: relative; padding-block: clamp(84px, 11vw, 150px); }

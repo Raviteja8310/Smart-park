@@ -61,6 +61,15 @@ services:
       RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:?Set RAZORPAY_KEY_SECRET in .env}
       RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:?Set RAZORPAY_WEBHOOK_SECRET in .env}
       QR_SIGNING_SECRET: ${QR_SIGNING_SECRET:?Set a unique QR_SIGNING_SECRET in .env}
+      PLATFORM_FEE_PERCENT: ${PLATFORM_FEE_PERCENT:-10}
+      OVERSTAY_GRACE_MINUTES: ${OVERSTAY_GRACE_MINUTES:-10}
+      OVERSTAY_RATE_MULTIPLIER: ${OVERSTAY_RATE_MULTIPLIER:-1.5}
+      NO_SHOW_AFTER_MINUTES: ${NO_SHOW_AFTER_MINUTES:-60}
+      ANPR_AUTO_GATE: ${ANPR_AUTO_GATE:-false}
+      ANPR_AUTO_MIN_CONFIDENCE: ${ANPR_AUTO_MIN_CONFIDENCE:-0.9}
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@example.com}
       VISION_API_TOKEN: ${VISION_API_TOKEN:?Set a unique VISION_API_TOKEN in .env}
       TRUST_PROXY_HOPS: "2"
     volumes:
@@ -278,16 +287,21 @@ services:
       VISION_HOST: 0.0.0.0
       VISION_PORT: "8000"
       VISION_MODEL_PATH: ${VISION_MODEL_PATH:-yolov8n.pt}
+      VISION_MOTORCYCLE_MODEL_PATH: ${VISION_MOTORCYCLE_MODEL_PATH-models/upj-parking-best.pt}
       VISION_MEDIA_ROOT: /data/videos
+      VISION_TRAINING_ROOT: /data/training
+      XDG_CACHE_HOME: /data/alpr-cache
       VISION_ALLOW_RTSP: ${VISION_ALLOW_RTSP:-false}
       VISION_POLL_SECONDS: ${VISION_POLL_SECONDS:-10}
       VISION_HEARTBEAT_SECONDS: ${VISION_HEARTBEAT_SECONDS:-10}
-      VISION_DETECTION_EVERY_N_FRAMES: ${VISION_DETECTION_EVERY_N_FRAMES:-3}
+      VISION_DETECTION_INTERVAL_SECONDS: ${VISION_DETECTION_INTERVAL_SECONDS:-1.0}
       VISION_STABLE_FRAMES: ${VISION_STABLE_FRAMES:-3}
       VISION_MAX_WORKERS: ${VISION_MAX_WORKERS:-6}
       SMARTPARK_PROJECT_ROOT: /app
     volumes:
       - ./services/vision/sample-videos:/data/videos:ro
+      - smartpark_vision_training:/data/training
+      - smartpark_alpr_cache:/data/alpr-cache
       - smartpark_yolo_cache:/home/smartpark/.config/Ultralytics
     expose:
       - "8000"
@@ -309,3 +323,5 @@ volumes:
   smartpark_caddy_data:
   smartpark_caddy_config:
   smartpark_yolo_cache:
+  smartpark_vision_training:
+  smartpark_alpr_cache:

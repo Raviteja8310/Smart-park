@@ -3,7 +3,7 @@ import {
   ArrowRight, ArrowUpRight, BadgePercent, Bell, CalendarCheck, CreditCard, DoorOpen, Gauge, Languages,
   MapPin, Menu, Pause, Play, QrCode, ScanEye, Store, X, Zap
 } from 'lucide-react';
-import { LOGO_SRC } from '../brand/Logo.jsx';
+import { BRAND_TAGLINE, LOGO_SRC } from '../brand/Logo.jsx';
 import './LandingPage.css';
 
 /**
@@ -100,8 +100,11 @@ function SectionLink({ id, children, className, onNavigate }) {
 function Brand() {
   return (
     <span className="slp-brand">
-      <img src={LOGO_SRC} width="38" height="38" alt="" aria-hidden="true" decoding="async" />
-      <span className="slp-brand-name">SmartPark</span>
+      <img src={LOGO_SRC} width="46" height="36" alt="" aria-hidden="true" decoding="async" />
+      <span className="slp-brand-text">
+        <span className="slp-brand-name">SmartPark</span>
+        <span className="slp-brand-tagline">{BRAND_TAGLINE}</span>
+      </span>
     </span>
   );
 }

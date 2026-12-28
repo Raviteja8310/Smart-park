@@ -21,6 +21,11 @@ export default function ReferralsPage() {
     finally { setBusy(false); }
   }
   useEffect(() => { load(); }, []);
+  async function redeem() {
+    setError('');
+    try { const result = await readJson(await fetch('/api/referrals/redeem', { method: 'POST', credentials: 'same-origin' })); setNotice(result.message); await load(); }
+    catch (reason) { setError(reason.message); }
+  }
   async function copy(value, label) {
     try {
       await navigator.clipboard.writeText(value);
@@ -40,12 +45,12 @@ export default function ReferralsPage() {
         <div className="panel sp-referral-stat"><Users size={19}/><span>Total referrals</span><strong>{data.summary.totalReferrals}</strong></div>
         <div className="panel sp-referral-stat"><BadgeCheck size={19}/><span>Qualified</span><strong>{data.summary.qualifiedReferrals}</strong></div>
         <div className="panel sp-referral-stat"><RefreshCw size={19}/><span>Pending</span><strong>{data.summary.pendingReferrals}</strong></div>
-        <div className="panel sp-referral-stat"><Wallet size={19}/><span>Available credits</span><strong>{money(data.summary.availableCredits)}</strong></div>
+        <div className="panel sp-referral-stat"><Wallet size={19}/><span>Available credits</span><strong>{money(data.summary.availableCredits)}</strong>{data.summary.availableCredits > 0 && <button className="sp-button primary" onClick={redeem}>Move to wallet</button>}</div>
       </div>
       <div className="panel sp-account-card"><div className="sp-help-title"><Users size={22}/><div><h2>Referral activity</h2><p className="muted-copy">Only completed sessions with a verified payment qualify.</p></div><button className="sp-button" onClick={load}><RefreshCw size={14}/> Refresh</button></div>
         {data.referrals.length ? <div className="sp-referral-table-wrap"><table className="sp-referral-table"><thead><tr><th>Friend</th><th>Joined</th><th>Status</th><th>Qualified</th></tr></thead><tbody>{data.referrals.map((ref) => <tr key={ref.id}><td>{ref.referredName}</td><td>{dateLabel(ref.createdAt)}</td><td><span className={`sp-referral-status ${ref.status}`}>{ref.status}</span></td><td>{dateLabel(ref.qualifiedAt)}</td></tr>)}</tbody></table></div> : <div className="sp-referral-empty"><Gift size={25}/><strong>No referrals yet</strong><p>Share your code to invite your first friend.</p></div>}
       </div>
-      <p className="muted-copy sp-referral-footnote">Referral credits are an internal SmartPark ledger balance. They are not cash, are not currently withdrawable, and cannot currently be withdrawn or redeemed against bookings. Automated credit reversals are not implemented in this phase.</p>
+      <p className="muted-copy sp-referral-footnote">Move referral credit to your wallet to spend it on parking. It cannot be withdrawn as cash. Automated credit reversals are not implemented.</p>
     </>}
   </section>;
 }

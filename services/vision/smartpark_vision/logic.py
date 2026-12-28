@@ -59,18 +59,15 @@ class OccupancyStabilizer:
             state, confidence = observations.get(slot_id, ("unknown", None))
             if state not in VALID_STATES:
                 state, confidence = "unknown", None
-            if state == "unknown":
-                track.candidate = "unknown"
-                track.count = 0
-                track.confidence = None
-                continue
-            if state == track.candidate:
-                track.count += 1
-            else:
+            if state != track.candidate:
                 track.candidate = state
                 track.count = 1
                 track.confidence = confidence
-            if confidence is not None:
+            else:
+                track.count += 1
+            if state == "unknown":
+                track.confidence = None
+            elif confidence is not None:
                 track.confidence = confidence if track.confidence is None else max(track.confidence, confidence)
             if track.count >= self.stable_frames and track.state != state:
                 track.state = state

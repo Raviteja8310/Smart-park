@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { pool } from '../config/database.js';
 import { requireAuth, requireRole } from '../middleware/authenticate.js';
+import { applyWalletEntry, InsufficientWalletBalance, settleHostShares } from '../wallet/wallet.js';
+import { roundMoney } from '../wallet/wallet-logic.js';
 
 const router = Router();
 const asyncHandler = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -82,4 +84,88 @@ router.patch('/:companyId/fleet/:vehicleId/status', requireAuth, asyncHandler(as
   await audit(pool,req.user.id,'corporate.fleet_vehicle.status_changed',vehicleId.data,{status:parsed.data.status});
   return res.json({message:'Fleet vehicle status updated.',status:parsed.data.status});
 }));
+const monthSchema = z.object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/) });
+const BILLING_STATUSES = "('confirmed','checked_in','completed','no_show')";
+
+/** Parking by active members in company fleet vehicles. Personal vehicles are never listed. */
+async function monthlyStatement(executor, companyId, month) {
+  const [rows] = await executor.execute(
+    `SELECT b.id, b.booking_code, b.user_id, u.full_name, v.registration_number, l.name AS lot_name, b.start_at, b.currency,
+            (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.booking_id = b.id AND p.status = 'paid')
+              + (SELECT COALESCE(-SUM(t.amount), 0) FROM wallet_transactions t WHERE t.booking_id = b.id AND t.entry_type = 'overstay_charge') AS amount
+       FROM bookings b
+       JOIN vehicles v ON v.id = b.vehicle_id
+       JOIN users u ON u.id = b.user_id
+       JOIN parking_lots l ON l.id = b.parking_lot_id
+       JOIN corporate_members m ON m.user_id = b.user_id AND m.corporate_account_id = ? AND m.status = 'active'
+       JOIN corporate_fleet_vehicles f ON f.corporate_account_id = ? AND f.registration_number = UPPER(REPLACE(v.registration_number, ' ', ''))
+      WHERE b.status IN ${BILLING_STATUSES} AND DATE_FORMAT(b.start_at, '%Y-%m') = ?
+      ORDER BY b.start_at LIMIT 2000`,
+    [companyId, companyId, month]
+  );
+  return rows.map((r) => ({ bookingId: r.id, bookingCode: r.booking_code, userId: r.user_id, fullName: r.full_name, registrationNumber: r.registration_number, parkingName: r.lot_name, startAt: r.start_at, currency: r.currency, amount: Number(r.amount) }));
+}
+const mapInvoice = (r) => ({ id: r.id, month: r.period_month, currency: r.currency, totalAmount: Number(r.total_amount), status: r.status, paidAt: r.paid_at, lines: typeof r.line_items === 'string' ? JSON.parse(r.line_items) : r.line_items });
+
+router.get('/:companyId/billing', requireAuth, asyncHandler(async (req, res) => {
+  const id = uuidSchema.safeParse(req.params.companyId); const month = monthSchema.safeParse(req.query);
+  if (!id.success || !month.success) return fail(res, 400, 'VALIDATION_ERROR', 'Choose a company and a month.');
+  if (!await canManageAccount(id.data, req.user)) return fail(res, 403, 'FORBIDDEN', 'Only company owners, managers, or administrators can see billing.');
+  const lines = await monthlyStatement(pool, id.data, month.data.month);
+  const [invoices] = await pool.execute('SELECT * FROM corporate_invoices WHERE corporate_account_id = ? ORDER BY period_month DESC LIMIT 36', [id.data]);
+  return res.json({ month: month.data.month, lines, invoices: invoices.map(mapInvoice) });
+}));
+
+router.post('/:companyId/invoices', requireAuth, asyncHandler(async (req, res) => {
+  const id = uuidSchema.safeParse(req.params.companyId); const month = monthSchema.safeParse(req.body);
+  if (!id.success || !month.success) return fail(res, 400, 'VALIDATION_ERROR', 'Choose a company and a month.');
+  if (!await canManageAccount(id.data, req.user)) return fail(res, 403, 'FORBIDDEN', 'Only company owners, managers, or administrators can create invoices.');
+  if (month.data.month >= new Date().toISOString().slice(0, 7)) return fail(res, 409, 'MONTH_NOT_FINISHED', 'An invoice can be created once the month has ended.');
+  const lines = await monthlyStatement(pool, id.data, month.data.month);
+  if (!lines.length) return fail(res, 404, 'NOTHING_TO_INVOICE', 'No fleet parking was recorded in that month.');
+  const totals = new Map();
+  for (const line of lines) totals.set(line.currency, roundMoney((totals.get(line.currency) ?? 0) + line.amount));
+  try {
+    for (const [currency, total] of totals) {
+      await pool.execute('INSERT INTO corporate_invoices (id, corporate_account_id, period_month, currency, total_amount, line_items, created_by_user_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [randomUUID(), id.data, month.data.month, currency, total, JSON.stringify(lines.filter((line) => line.currency === currency)), req.user.id]);
+    }
+  } catch (error) {
+    if (error.code === 'ER_DUP_ENTRY') return fail(res, 409, 'INVOICE_EXISTS', 'An invoice for that month already exists.');
+    throw error;
+  }
+  await audit(pool, req.user.id, 'corporate.invoice.issued', id.data, { month: month.data.month });
+  return res.status(201).json({ message: 'Invoice created.' });
+}));
+
+// The manager settles the invoice from their wallet, reimbursing each employee who paid.
+router.post('/:companyId/invoices/:invoiceId/settle', requireAuth, asyncHandler(async (req, res) => {
+  const id = uuidSchema.safeParse(req.params.companyId); const invoiceId = uuidSchema.safeParse(req.params.invoiceId);
+  if (!id.success || !invoiceId.success) return fail(res, 400, 'INVALID_ID', 'The invoice identifier is invalid.');
+  if (!await canManageAccount(id.data, req.user)) return fail(res, 403, 'FORBIDDEN', 'Only company owners, managers, or administrators can pay invoices.');
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [[row]] = await connection.execute('SELECT * FROM corporate_invoices WHERE id = ? AND corporate_account_id = ? FOR UPDATE', [invoiceId.data, id.data]);
+    if (!row || row.status !== 'issued') { await connection.rollback(); return fail(res, 409, 'INVOICE_NOT_PAYABLE', 'This invoice is not awaiting payment.'); }
+    const invoice = mapInvoice(row);
+    const owed = new Map();
+    for (const line of invoice.lines) if (line.userId !== req.user.id) owed.set(line.userId, roundMoney((owed.get(line.userId) ?? 0) + line.amount));
+    for (const [userId, amount] of owed) {
+      if (amount <= 0) continue;
+      await applyWalletEntry(connection, { userId: req.user.id, currency: invoice.currency, type: 'corporate_payment', amount: -amount, requireFunds: true, key: `invoice-pay:${row.id}:${userId}`, description: `Company parking ${invoice.month}` });
+      await applyWalletEntry(connection, { userId, currency: invoice.currency, type: 'corporate_reimbursement', amount, key: `invoice-reimburse:${row.id}:${userId}`, description: `Company reimbursement for ${invoice.month}` });
+      await settleHostShares(connection, userId);
+    }
+    await connection.execute("UPDATE corporate_invoices SET status = 'paid', paid_by_user_id = ?, paid_at = UTC_TIMESTAMP(3) WHERE id = ?", [req.user.id, row.id]);
+    await audit(connection, req.user.id, 'corporate.invoice.paid', row.id, { month: invoice.month, total: invoice.totalAmount });
+    await connection.commit();
+    return res.json({ message: 'Invoice paid. Employees were reimbursed to their wallets.' });
+  } catch (error) {
+    await connection.rollback().catch(() => {});
+    if (error instanceof InsufficientWalletBalance) return fail(res, 409, 'INSUFFICIENT_WALLET_BALANCE', 'Add money to your wallet to pay this invoice.');
+    throw error;
+  } finally { connection.release(); }
+}));
+
 export default router;

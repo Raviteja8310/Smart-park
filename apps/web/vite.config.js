@@ -34,6 +34,8 @@ function lanAccess() {
   };
 }
 
+const visionDevUrl = process.env.VISION_DEV_URL || 'http://127.0.0.1:8001';
+
 export default defineConfig({
   plugins: [react(), lanAccess()],
   server: {
@@ -49,7 +51,19 @@ export default defineConfig({
         changeOrigin: true
       },
       '/vision-stream': {
-        target: 'http://127.0.0.1:8001',
+        target: visionDevUrl,
+        changeOrigin: true
+      },
+      '/vision-frame': {
+        target: visionDevUrl,
+        changeOrigin: true
+      },
+      '/vision-training': {
+        target: visionDevUrl,
+        changeOrigin: true
+      },
+      '/vision-plate-frame': {
+        target: visionDevUrl,
         changeOrigin: true
       }
     }

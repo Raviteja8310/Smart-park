@@ -10,6 +10,8 @@ import { requireAuth } from '../middleware/authenticate.js';
 import { calculateBestQuote, isWithinOperatingHours, isWithinWeeklyAvailability, mapBookingRow, toMysqlUtc, validateBookingInterval } from '../bookings/pricing.js';
 import { createNotification } from '../services/notifications.js';
 import { validatePromo } from './promotions.routes.js';
+import { applyWalletEntry, debtMessage, InsufficientWalletBalance, outstandingDebt, queueHostShare, settleHostShares } from '../wallet/wallet.js';
+import { cancellationRefund, passCovers, roundMoney } from '../wallet/wallet-logic.js';
 
 const router = Router();
 const asyncHandler = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -22,7 +24,7 @@ const bookingInputSchema = z.object({
   promoCode: z.string().trim().max(32).optional().nullable()
 });
 const listQuerySchema = z.object({
-  status: z.enum(['held', 'pending_payment', 'confirmed', 'checked_in', 'completed', 'cancelled', 'expired', 'payment_failed']).optional(),
+  status: z.enum(['held', 'pending_payment', 'confirmed', 'checked_in', 'completed', 'cancelled', 'expired', 'payment_failed', 'no_show']).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(30)
 });
 
@@ -108,6 +110,22 @@ async function getPriceRows(executor, slotId, lotId, currency, startAt, endAt) {
   return rows;
 }
 
+/** A paid monthly pass covers one stay of up to 24 hours at a time. */
+async function findCoveringPass(executor, userId, slot, interval) {
+  const [passes] = await executor.execute(
+    `SELECT id, DATE_FORMAT(start_date, '%Y-%m-%d') AS startDate, DATE_FORMAT(end_date, '%Y-%m-%d') AS endDate
+       FROM parking_subscriptions WHERE user_id = ? AND parking_lot_id = ? AND status = 'approved' AND payment_status = 'paid'`,
+    [userId, slot.parking_lot_id]
+  );
+  const pass = passes.find((item) => passCovers(item, interval.start, interval.end, slot.timezone || 'UTC'));
+  if (!pass) return null;
+  const [overlap] = await executor.execute(
+    `SELECT id FROM bookings WHERE user_id = ? AND parking_lot_id = ? AND status IN ('confirmed','checked_in') AND start_at < ? AND end_at > ? LIMIT 1`,
+    [userId, slot.parking_lot_id, toMysqlUtc(interval.end), toMysqlUtc(interval.start)]
+  );
+  return overlap.length ? null : pass.id;
+}
+
 async function makeQuote(executor, userId, input, options = {}) {
   const interval = parseInterval(input.startAt, input.endAt);
   const slot = options.slotContext ?? await getSlotContext(executor, input.slotId, false);
@@ -161,6 +179,11 @@ async function makeQuote(executor, userId, input, options = {}) {
     quote.totalAmount = Math.max(0, Math.round((quote.baseAmount - discountAmount + quote.serviceFee + quote.taxAmount) * 100) / 100);
     appliedPromo = { id: promoRows[0].id, code: promoRows[0].code, description: promoRows[0].description, discountAmount };
     quote.promotion = appliedPromo;
+  }
+  const passId = await findCoveringPass(executor, userId, slot, interval);
+  if (passId) {
+    Object.assign(quote, { passId, discountAmount: quote.baseAmount, serviceFee: 0, taxAmount: 0, totalAmount: 0, promotion: undefined });
+    appliedPromo = null;
   }
   return {
     slot: {
@@ -218,6 +241,8 @@ router.post('/', requireAuth, asyncHandler(async (req, res, next) => {
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    const debt = await outstandingDebt(connection, req.user.id);
+    if (debt) throw new BookingError(402, 'WALLET_DUES', debtMessage(debt));
     // Locking the inventory row serializes competing holds for this exact slot.
     const slot = await getSlotContext(connection, input.slotId, true);
     const interval = parseInterval(input.startAt, input.endAt);
@@ -269,6 +294,18 @@ router.post('/', requireAuth, asyncHandler(async (req, res, next) => {
         startAt: interval.start.toISOString(), endAt: interval.end.toISOString(), holdMinutes
       } }
     });
+    if (quote.passId) {
+      const ticket = createBookingTicket({ id: bookingId, end_at: interval.end }, env.QR_SIGNING_SECRET);
+      await connection.execute("UPDATE bookings SET status = 'confirmed', hold_expires_at = NULL, qr_token_hash = ? WHERE id = ?", [ticket.tokenHash, bookingId]);
+      await connection.execute(
+        `INSERT INTO payments (id, booking_id, provider, provider_payment_id, amount, currency, status, idempotency_key, verified_at)
+         VALUES (?, ?, 'pass', ?, 0, ?, 'paid', ?, UTC_TIMESTAMP())`,
+        [randomUUID(), bookingId, `pass_${bookingId}`, quote.currency, `pass:${bookingId}`]
+      );
+      const confirmed = await fetchBooking(connection, bookingId, req.user.id, false, false);
+      await connection.commit();
+      return res.status(201).json({ booking: mapBookingRow(confirmed), holdMinutes: 0, message: 'Booked with your monthly pass. No payment is needed; your QR ticket is ready.' });
+    }
     const row = await fetchBooking(connection, bookingId, req.user.id, false, false);
     await connection.commit();
     return res.status(201).json({ booking: mapBookingRow(row), holdMinutes, message: 'A temporary reservation hold was created. Payment is not yet completed.' });
@@ -435,37 +472,97 @@ router.get('/:bookingId', requireAuth, asyncHandler(async (req, res) => {
   return res.json({ booking: mapBookingRow(row) });
 }));
 
+/**
+ * A paid booking can be cancelled until its start time. Returns the payment being
+ * reversed and the split between platform fee and wallet refund.
+ */
+async function paidCancellation(executor, booking, lock = false) {
+  const suffix = lock ? ' FOR UPDATE' : '';
+  const refuse = (code, message) => { throw new BookingError(409, code, message); };
+  if (new Date(booking.start_at).getTime() <= Date.now()) refuse('CANCELLATION_WINDOW_CLOSED', 'A booking can only be cancelled before its start time.');
+  const [payments] = await executor.execute(`SELECT id, provider, amount, currency, needs_reconciliation FROM payments WHERE booking_id = ? AND status = 'paid'${suffix}`, [booking.id]);
+  // Extensions add wallet payments; more than one other payment means money was captured twice.
+  if (!payments.length || payments.filter((item) => item.provider !== 'wallet').length > 1 || payments.some((item) => item.needs_reconciliation)) refuse('PAYMENT_REQUIRES_REVIEW', 'This payment needs manual review before it can be refunded. Contact support.');
+  const [requests] = await executor.execute(`SELECT id FROM refund_requests WHERE booking_id = ? AND status IN ('requested','approved','processing','manual_review') LIMIT 1${suffix}`, [booking.id]);
+  if (requests.length) refuse('REFUND_ALREADY_EXISTS', 'A refund request for this booking is already being reviewed.');
+  const [sessions] = await executor.execute(`SELECT id FROM parking_sessions WHERE booking_id = ? LIMIT 1${suffix}`, [booking.id]);
+  if (sessions.length) refuse('PARKING_SESSION_ACTIVE', 'This booking has already been used to enter the facility.');
+  const [earnings] = await executor.execute(`SELECT id, status FROM host_earnings WHERE booking_id = ?${suffix}`, [booking.id]);
+  if (earnings.length && !['pending', 'approved'].includes(earnings[0].status)) refuse('OWNER_SETTLEMENT_IN_PROGRESS', 'The host payout for this booking is already being settled. Contact support.');
+  const paid = payments.reduce((sum, item) => sum + Number(item.amount), 0);
+  return { payment: payments[0], payments, earning: earnings[0] ?? null, ...cancellationRefund(paid, env.PLATFORM_FEE_PERCENT) };
+}
+
+router.get('/:bookingId/cancellation-quote', requireAuth, asyncHandler(async (req, res) => {
+  const parsedId = idSchema.safeParse(req.params.bookingId);
+  if (!parsedId.success) return fail(res, 400, 'INVALID_ID', 'The booking identifier is invalid.');
+  const row = await fetchBooking(pool, parsedId.data, req.user.id, req.user.roles.includes('admin'));
+  if (!row) return fail(res, 404, 'BOOKING_NOT_FOUND', 'The booking was not found.');
+  if (['held', 'pending_payment'].includes(row.status)) return res.json({ currency: row.currency, paidAmount: 0, platformFee: 0, refundAmount: 0, feePercent: 0 });
+  if (row.status !== 'confirmed') return fail(res, 409, 'CANCELLATION_NOT_AVAILABLE', 'This booking can no longer be cancelled.');
+  try {
+    const { paidAmount, platformFee, refundAmount, feePercent } = await paidCancellation(pool, row);
+    return res.json({ currency: row.currency, paidAmount, platformFee, refundAmount, feePercent });
+  } catch (error) {
+    if (error instanceof BookingError) return fail(res, error.status, error.code, error.message);
+    throw error;
+  }
+}));
+
 router.post('/:bookingId/cancel', requireAuth, asyncHandler(async (req, res, next) => {
   const parsedId = idSchema.safeParse(req.params.bookingId);
   if (!parsedId.success) return fail(res, 400, 'INVALID_ID', 'The booking identifier is invalid.');
   const connection = await pool.getConnection();
   try {
-    await connection.beginTransaction();
     const isAdmin = req.user.roles.includes('admin');
+    const [slotRows] = await connection.execute('SELECT slot_id FROM bookings WHERE id = ?', [parsedId.data]);
+    await connection.beginTransaction();
+    // Same lock order as payment capture and gate entry: the space first, then the booking.
+    if (slotRows.length) await connection.execute('SELECT id FROM parking_slots WHERE id = ? FOR UPDATE', [slotRows[0].slot_id]);
     const row = await fetchBooking(connection, parsedId.data, req.user.id, isAdmin, true);
     if (!row) throw new BookingError(404, 'BOOKING_NOT_FOUND', 'The booking was not found.');
     if (row.status === 'cancelled') {
       await connection.commit();
       return res.json({ booking: mapBookingRow(row), message: 'This booking was already cancelled.' });
     }
-    if (!['held', 'pending_payment'].includes(row.status)) {
-      throw new BookingError(409, 'CANCELLATION_NOT_AVAILABLE', 'Only unpaid reservation holds can be cancelled in this phase. Paid-booking cancellation and refunds will be enabled with payment integration.');
+    if (!['held', 'pending_payment', 'confirmed'].includes(row.status)) {
+      throw new BookingError(409, 'CANCELLATION_NOT_AVAILABLE', 'This booking can no longer be cancelled.');
     }
-    await connection.execute("UPDATE bookings SET status = 'cancelled', hold_expires_at = NULL WHERE id = ?", [row.id]);
+    let refund = null;
+    if (row.status === 'confirmed') {
+      refund = await paidCancellation(connection, row, true);
+      for (const payment of refund.payments) await connection.execute("UPDATE payments SET status = 'refunded' WHERE id = ?", [payment.id]);
+      await reverseHostShares(connection, row);
+      if (refund.earning) await connection.execute("UPDATE host_earnings SET status = 'reversed' WHERE id = ?", [refund.earning.id]);
+      if (refund.refundAmount > 0) {
+        await applyWalletEntry(connection, {
+          userId: row.user_id, currency: refund.payment.currency, type: 'booking_refund', amount: refund.refundAmount,
+          bookingId: row.id, key: `booking-refund:${row.id}`,
+          description: `Refund for booking ${row.booking_code} (platform fee ${refund.platformFee.toFixed(2)} withheld)`
+        });
+        await settleHostShares(connection, row.user_id);
+      }
+    } else {
+      await connection.execute("UPDATE promo_redemptions SET status = 'released', expires_at = NULL WHERE booking_id = ? AND status = 'reserved'", [row.id]);
+    }
+    await connection.execute("UPDATE bookings SET status = 'cancelled', hold_expires_at = NULL, qr_token_hash = NULL WHERE id = ?", [row.id]);
     await connection.execute(
       'INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, metadata) VALUES (?, ?, ?, ?, ?)',
-      [req.user.id, 'booking.cancelled', 'booking', row.id, JSON.stringify({ previousStatus: row.status })]
+      [req.user.id, 'booking.cancelled', 'booking', row.id, JSON.stringify({ previousStatus: row.status, platformFee: refund?.platformFee ?? 0, walletRefund: refund?.refundAmount ?? 0 })]
     );
+    const message = refund
+      ? `Booking cancelled. ${row.currency} ${refund.refundAmount.toFixed(2)} was added to your wallet; the platform fee of ${row.currency} ${refund.platformFee.toFixed(2)} was withheld.`
+      : 'The unpaid reservation hold was cancelled.';
     await createNotification(connection, {
-      userId: row.user_id, eventType: 'booking.cancelled', title: 'Parking hold cancelled',
-      message: `Your hold ${row.booking_code} has been cancelled. No payment was captured by this cancellation workflow.`,
-      email: { templateKey: 'booking_cancelled', idempotencyKey: `booking-cancelled:${row.id}`, data: {
+      userId: row.user_id, eventType: 'booking.cancelled', title: refund ? 'Booking cancelled and refunded' : 'Parking hold cancelled',
+      message: `${row.booking_code}: ${message}`,
+      ...(refund ? {} : { email: { templateKey: 'booking_cancelled', idempotencyKey: `booking-cancelled:${row.id}`, data: {
         bookingCode: row.booking_code, lotName: row.parking_lot_name, slotCode: row.slot_code
-      } }
+      } } })
     });
     const updated = await fetchBooking(connection, row.id, req.user.id, isAdmin, false);
     await connection.commit();
-    return res.json({ booking: mapBookingRow(updated), message: 'The unpaid reservation hold was cancelled.' });
+    return res.json({ booking: mapBookingRow(updated), message });
   } catch (error) {
     await connection.rollback().catch(() => {});
     if (error instanceof BookingError) return fail(res, error.status, error.code, error.message);
@@ -473,6 +570,120 @@ router.post('/:bookingId/cancel', requireAuth, asyncHandler(async (req, res, nex
   } finally {
     connection.release();
   }
+}));
+
+/** Takes back anything already credited to the owner's wallet for a cancelled booking. */
+async function reverseHostShares(connection, booking) {
+  const [credits] = await connection.execute(
+    "SELECT user_id, currency, SUM(amount) AS total FROM wallet_transactions WHERE booking_id = ? AND entry_type = 'host_share' GROUP BY user_id, currency",
+    [booking.id]
+  );
+  for (const credit of credits) {
+    await applyWalletEntry(connection, {
+      userId: credit.user_id, currency: credit.currency, type: 'host_share_reversal', amount: -Number(credit.total),
+      bookingId: booking.id, key: `host-share-reversal:${booking.id}:${credit.user_id}`, description: `Cancelled booking ${booking.booking_code}`
+    });
+  }
+  await connection.execute('DELETE FROM host_shares WHERE booking_id = ? AND paid_at IS NULL', [booking.id]);
+}
+
+const extendSchema = z.object({ minutes: z.coerce.number().int().min(15).max(24 * 60).multipleOf(15) });
+
+/** Prices the added time and checks the space is still free for it. */
+async function planExtension(executor, booking, minutes) {
+  const refuse = (code, message) => { throw new BookingError(409, code, message); };
+  if (!['confirmed', 'checked_in'].includes(booking.status)) refuse('EXTENSION_NOT_AVAILABLE', 'Only a paid booking that has not finished can be extended.');
+  const oldEnd = new Date(booking.end_at);
+  if (Date.now() > oldEnd.getTime() + env.OVERSTAY_GRACE_MINUTES * 60_000) refuse('EXTENSION_TOO_LATE', 'This booking has already run into overstay and cannot be extended.');
+  const newEnd = new Date(oldEnd.getTime() + minutes * 60_000);
+  const slot = await getSlotContext(executor, booking.slot_id);
+  let open = isWithinOperatingHours(new Date(booking.start_at), newEnd, slot.opening_time, slot.closing_time, slot.timezone || 'UTC');
+  if (slot.listing_kind === 'shared_space') {
+    const [rows] = await executor.execute('SELECT weekday, is_available, opens_at, closes_at FROM parking_availability_rules WHERE parking_lot_id = ?', [slot.parking_lot_id]);
+    open = isWithinWeeklyAvailability(new Date(booking.start_at), newEnd, rows, slot.timezone || 'UTC');
+  }
+  if (!open) refuse('OUTSIDE_OPERATING_HOURS', 'The extra time falls outside the facility’s opening hours.');
+  const [conflicts] = await executor.execute(
+    `SELECT id FROM bookings WHERE slot_id = ? AND id <> ? AND start_at < ? AND end_at > ?
+        AND (status IN ('confirmed','checked_in') OR (status IN ('held','pending_payment') AND hold_expires_at > UTC_TIMESTAMP())) LIMIT 1`,
+    [booking.slot_id, booking.id, toMysqlUtc(newEnd), toMysqlUtc(oldEnd)]
+  );
+  if (conflicts.length) refuse('BOOKING_CONFLICT', 'Someone else has this space right after you. Choose a shorter extension.');
+  const quote = calculateBestQuote(await getPriceRows(executor, booking.slot_id, booking.parking_lot_id, booking.currency, oldEnd, newEnd), minutes);
+  if (!quote) refuse('PRICING_NOT_CONFIGURED', 'This facility has no price for that extra time.');
+  const base = roundMoney(quote.baseAmount);
+  const tax = roundMoney(base * quote.taxRatePercent / 100);
+  return { minutes, newEnd, baseAmount: base, taxAmount: tax, totalAmount: roundMoney(base + tax), currency: booking.currency };
+}
+
+router.post('/:bookingId/extension-quote', requireAuth, asyncHandler(async (req, res) => {
+  const id = idSchema.safeParse(req.params.bookingId);
+  const parsed = extendSchema.safeParse(req.body);
+  if (!id.success || !parsed.success) return fail(res, 400, 'VALIDATION_ERROR', 'Choose extra time in 15-minute steps, up to 24 hours.');
+  const booking = await fetchBooking(pool, id.data, req.user.id);
+  if (!booking) return fail(res, 404, 'BOOKING_NOT_FOUND', 'The booking was not found.');
+  try {
+    const plan = await planExtension(pool, booking, parsed.data.minutes);
+    return res.json({ currency: plan.currency, totalAmount: plan.totalAmount, newEndAt: plan.newEnd.toISOString() });
+  } catch (error) {
+    if (error instanceof BookingError) return fail(res, error.status, error.code, error.message);
+    throw error;
+  }
+}));
+
+// Extra time is paid from the wallet; top up first if the balance is short.
+router.post('/:bookingId/extend', requireAuth, asyncHandler(async (req, res, next) => {
+  const id = idSchema.safeParse(req.params.bookingId);
+  const parsed = extendSchema.safeParse(req.body);
+  if (!id.success || !parsed.success) return fail(res, 400, 'VALIDATION_ERROR', 'Choose extra time in 15-minute steps, up to 24 hours.');
+  const connection = await pool.getConnection();
+  try {
+    const [slotRows] = await connection.execute('SELECT slot_id FROM bookings WHERE id = ? AND user_id = ?', [id.data, req.user.id]);
+    await connection.beginTransaction();
+    if (slotRows.length) await connection.execute('SELECT id FROM parking_slots WHERE id = ? FOR UPDATE', [slotRows[0].slot_id]);
+    const booking = await fetchBooking(connection, id.data, req.user.id, false, true);
+    if (!booking) throw new BookingError(404, 'BOOKING_NOT_FOUND', 'The booking was not found.');
+    const plan = await planExtension(connection, booking, parsed.data.minutes);
+    const endKey = plan.newEnd.getTime();
+    if (plan.totalAmount > 0) {
+      await applyWalletEntry(connection, {
+        userId: req.user.id, currency: plan.currency, type: 'booking_extension', amount: -plan.totalAmount, requireFunds: true,
+        bookingId: booking.id, key: `extension:${booking.id}:${endKey}`, description: `Extra ${plan.minutes} minutes on booking ${booking.booking_code}`
+      });
+    }
+    const paymentId = randomUUID();
+    await connection.execute(
+      `INSERT INTO payments (id, booking_id, provider, provider_payment_id, amount, currency, status, idempotency_key, verified_at)
+       VALUES (?, ?, 'wallet', ?, ?, ?, 'paid', ?, UTC_TIMESTAMP())`,
+      [paymentId, booking.id, `wallet_${paymentId}`, plan.totalAmount, plan.currency, `extension:${booking.id}:${endKey}`]
+    );
+    const ticket = createBookingTicket({ id: booking.id, end_at: plan.newEnd }, env.QR_SIGNING_SECRET);
+    await connection.execute(
+      'UPDATE bookings SET end_at = ?, base_amount = base_amount + ?, tax_amount = tax_amount + ?, total_amount = total_amount + ?, qr_token_hash = ? WHERE id = ?',
+      [toMysqlUtc(plan.newEnd), plan.baseAmount, plan.taxAmount, plan.totalAmount, ticket.tokenHash, booking.id]
+    );
+    const [earning] = await connection.execute(
+      "UPDATE host_earnings SET gross_amount = gross_amount + ?, net_amount = net_amount + ? WHERE booking_id = ? AND status = 'pending'",
+      [plan.baseAmount, plan.baseAmount, booking.id]
+    );
+    if (!earning.affectedRows) {
+      const [[lot]] = await connection.execute('SELECT owner_user_id FROM parking_lots WHERE id = ?', [booking.parking_lot_id]);
+      await queueHostShare(connection, { key: `extension:${booking.id}:${endKey}`, ownerUserId: lot?.owner_user_id, payerUserId: req.user.id, currency: plan.currency, amount: plan.baseAmount, bookingId: booking.id, description: `Extension on booking ${booking.booking_code}`, availableAt: new Date(booking.start_at) });
+      await settleHostShares(connection, req.user.id);
+    }
+    await connection.execute("UPDATE overstay_incidents SET status = 'resolved', resolved_at = UTC_TIMESTAMP(3), resolution_note = 'Booking extended' WHERE booking_id = ? AND status = 'active'", [booking.id]);
+    await connection.execute('INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, metadata) VALUES (?, ?, ?, ?, ?)',
+      [req.user.id, 'booking.extended', 'booking', booking.id, JSON.stringify({ minutes: plan.minutes, amount: plan.totalAmount })]);
+    await createNotification(connection, { userId: req.user.id, eventType: 'booking.extended', title: 'Booking extended', message: `Booking ${booking.booking_code} now has ${plan.minutes} more minutes. Reopen your QR ticket; the old one no longer works.` });
+    const updated = await fetchBooking(connection, booking.id, req.user.id);
+    await connection.commit();
+    return res.json({ booking: mapBookingRow(updated), message: 'Booking extended. Reopen your QR ticket; a saved copy of the old one no longer works.' });
+  } catch (error) {
+    await connection.rollback().catch(() => {});
+    if (error instanceof InsufficientWalletBalance) return fail(res, 409, 'INSUFFICIENT_WALLET_BALANCE', 'Add money to your wallet to pay for the extra time.');
+    if (error instanceof BookingError) return fail(res, error.status, error.code, error.message);
+    return next(error);
+  } finally { connection.release(); }
 }));
 
 export default router;

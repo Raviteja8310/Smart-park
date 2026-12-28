@@ -3,6 +3,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { env } from '../config/env.js';
 import { pool } from '../config/database.js';
 import { runVisionStaleCheck } from '../vision/stale-monitor.js';
+import { runOperationsMonitorOnce } from '../scripts/operations-monitor.js';
 
 /**
  * Scheduled maintenance endpoints for serverless hosting (Vercel Cron), where no background
@@ -36,6 +37,16 @@ router.get('/cron/vision-stale', async (_req, res) => {
   } catch (error) {
     console.error('Vision stale check failed:', error.message);
     res.status(500).json({ error: { code: 'VISION_STALE_CHECK_FAILED', message: 'The stale-camera check could not complete.' } });
+  }
+});
+
+router.get('/cron/overstay', async (_req, res) => {
+  try {
+    const { overdue, newIncidents, charged } = await runOperationsMonitorOnce();
+    res.json({ ok: true, overdue, newIncidents, charged });
+  } catch (error) {
+    console.error('Overstay check failed:', error.message);
+    res.status(500).json({ error: { code: 'OVERSTAY_CHECK_FAILED', message: 'The overstay check could not complete.' } });
   }
 });
 

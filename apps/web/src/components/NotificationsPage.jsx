@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Bell, BellRing, Check, CheckCheck, Mail, RefreshCw } from 'lucide-react';
+import PushToggle from './PushToggle.jsx';
 
 async function apiRequest(path, options = {}) {
   const response = await fetch(path, { credentials: 'same-origin', ...options, headers: { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(options.headers ?? {}) } });
@@ -62,6 +63,7 @@ export default function NotificationsPage() {
     <div className="sp-ops-title-row"><div><p className="section-kicker">YOUR INBOX</p><h1>Notifications</h1><p className="muted-copy">Booking, payment, gate and operational updates recorded for your account.</p></div><div className="sp-notification-toolbar"><button className="sp-button secondary" onClick={load} disabled={loading}><RefreshCw size={15} /> Refresh</button><button className="sp-button primary" onClick={markAllRead} disabled={loading || unreadCount === 0 || busyId === 'all'}><CheckCheck size={15} /> Mark all read</button></div></div>
     {error && <div className="sp-ops-message error">{error}</div>}{notice && <div className="sp-ops-message success">{notice}</div>}
     <div className="sp-notification-summary"><div className="sp-notification-summary-icon"><BellRing size={21} /></div><div><strong>{visibleUnreadCount} unread notification{visibleUnreadCount === 1 ? '' : 's'}</strong><p>Notifications in this inbox are private to your signed-in account.</p></div><label><input type="checkbox" checked={unreadOnly} onChange={(event) => setUnreadOnly(event.target.checked)} /> Unread only</label></div>
+    <PushToggle />
     <div className="sp-notification-list">{visibleNotifications.map((item) => <article key={item.id} className={`sp-notification-card ${item.delivery_status === 'read' ? 'read' : 'unread'}`}>
       <span className="sp-notification-icon">{item.delivery_status === 'read' ? <Mail size={18} /> : <Bell size={18} />}</span>
       <div className="sp-notification-content"><div className="sp-notification-title-row"><strong>{item.title}</strong><span className={`sp-notification-delivery ${item.delivery_status}`}>{item.delivery_status.replaceAll('_', ' ')}</span></div><p>{item.message}</p><small>{formatDate(item.created_at)} · {item.channel.replaceAll('_', ' ')} · {item.event_type}</small></div>

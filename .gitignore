@@ -24,3 +24,7 @@ services/vision/runs/
 *.tar
 *.dump
 *.sql.gz
+
+# Model weights are local artifacts, not source.
+services/vision/models/*.pt
+services/vision/training-data/

@@ -1,0 +1,9 @@
+{
+  "name": "SmartPark",
+  "short_name": "SmartPark",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#070b14",
+  "theme_color": "#070b14",
+  "icons": [{ "src": "/assets/branding/app-icon.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }]
+}

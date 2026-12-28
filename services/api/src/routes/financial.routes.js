@@ -190,7 +190,7 @@ router.post('/refunds', requireAuth, asyncHandler(async (req, res) => {
   try {
     await connection.beginTransaction();
     const [rows] = await connection.execute(
-      `SELECT p.id AS payment_id, p.status AS payment_status, p.amount, p.currency, p.needs_reconciliation,
+      `SELECT p.id AS payment_id, p.provider, p.status AS payment_status, p.amount, p.currency, p.needs_reconciliation,
               b.id AS booking_id, b.user_id, b.status AS booking_status, b.start_at, b.booking_code,
               he.id AS owner_earning_id, he.status AS owner_earning_status
          FROM payments p JOIN bookings b ON b.id = p.booking_id
@@ -203,6 +203,11 @@ router.post('/refunds', requireAuth, asyncHandler(async (req, res) => {
     if (!Number.isFinite(Number(payment.amount)) || Number(payment.amount) <= 0) {
       await connection.rollback();
       return fail(res, 409, 'REFUND_AMOUNT_INVALID', 'This payment has no positive refundable amount.');
+    }
+    const [walletPayments] = await connection.execute("SELECT id FROM payments WHERE booking_id = ? AND provider = 'wallet' AND status = 'paid' LIMIT 1", [payment.booking_id]);
+    if (payment.provider === 'wallet' || walletPayments.length) {
+      await connection.rollback();
+      return fail(res, 409, 'USE_BOOKING_CANCELLATION', 'This booking was paid from your wallet. Cancel it from My bookings to get the refund back into the wallet.');
     }
     const [existing] = await connection.execute(
       `SELECT status FROM refund_requests WHERE payment_id = ?

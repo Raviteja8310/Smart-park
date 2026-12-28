@@ -1,3 +1,7 @@
+import { randomUUID } from 'node:crypto';
+import { env } from '../config/env.js';
+import { sha256Hex } from '../payments/payment-logic.js';
+import { isPushEndpoint, pushEnabled } from '../services/push.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { pool } from '../config/database.js';
@@ -69,5 +73,26 @@ router.post('/:notificationId/read', requireAuth, asyncHandler(async (req, res) 
   }
   return res.json({ success: true });
 }));
+
+router.get('/push/key', requireAuth, (_req, res) => res.json({ publicKey: pushEnabled() ? env.VAPID_PUBLIC_KEY : null }));
+
+router.post('/push/subscribe', requireAuth, async (req, res, next) => {
+  try {
+    const endpoint = String(req.body?.endpoint ?? '');
+    if (endpoint.length > 1000 || !isPushEndpoint(endpoint)) return res.status(400).json({ error: { code: 'INVALID_PUSH_ENDPOINT', message: 'This browser push service is not supported.' } });
+    await pool.execute(
+      `INSERT INTO push_subscriptions (id, user_id, endpoint, endpoint_hash) VALUES (?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE user_id = VALUES(user_id), last_pushed_at = UTC_TIMESTAMP(3)`,
+      [randomUUID(), req.user.id, endpoint, sha256Hex(endpoint)]);
+    return res.status(201).json({ message: 'Push notifications are on for this browser.' });
+  } catch (error) { return next(error); }
+});
+
+router.post('/push/unsubscribe', requireAuth, async (req, res, next) => {
+  try {
+    await pool.execute('DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint_hash = ?', [req.user.id, sha256Hex(String(req.body?.endpoint ?? ''))]);
+    return res.json({ message: 'Push notifications are off for this browser.' });
+  } catch (error) { return next(error); }
+});
 
 export default router;

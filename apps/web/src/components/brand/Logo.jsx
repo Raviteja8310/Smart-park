@@ -1,14 +1,5 @@
-/**
- * Official SmartPark brand logo — the user-supplied animated GIF, used as-is.
- * The GIF is never redrawn, recoloured or converted. Its pure-black canvas is
- * dissolved on dark surfaces with `mix-blend-mode: screen`; on light surfaces it
- * sits in a dark tile so the artwork keeps its original appearance.
- * All instances share one URL, so the browser downloads and caches it once.
- */
-export const LOGO_SRC = '/assets/branding/smartpark-logo.gif';
-/** Same animation with the black canvas made transparent (generated from the GIF; the GIF itself is unchanged).
- *  Used by the app's logo mark so it sits directly on light and dark surfaces without a black tile. */
-export const LOGO_TRANSPARENT_SRC = '/assets/branding/smartpark-logo-transparent.webp';
+/** The SmartPark mark: a looping animation with a transparent background (car drives in, the P draws, signal waves). */
+export const LOGO_SRC = '/assets/branding/smartpark-mark.webp';
 export const BRAND_NAME = 'SMARTPARK';
 export const BRAND_TAGLINE = 'YOUR DRIVE. OUR INTELLIGENCE.';
 
@@ -16,9 +7,9 @@ export function LogoMark({ size = 40, className = '', decorative = false }) {
   return (
     <span className={`sp-logo-gif ${className}`} style={{ '--logo-size': `${size}px` }}>
       <img
-        src={LOGO_TRANSPARENT_SRC}
-        width={size}
-        height={Math.round(size * (355 / 357))}
+        src={LOGO_SRC}
+        width={Math.round(size * 1.2)}
+        height={Math.round(size * 0.93)}
         alt={decorative ? '' : 'SmartPark logo'}
         aria-hidden={decorative || undefined}
         decoding="async"

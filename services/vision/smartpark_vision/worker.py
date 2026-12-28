@@ -13,7 +13,7 @@ import httpx
 
 from .detector import YoloVehicleDetector
 from .logic import OccupancyStabilizer
-from .sources import is_file_source, resolve_source
+from .sources import is_browser_source, is_file_source, resolve_source
 
 log = logging.getLogger("smartpark.vision.worker")
 
@@ -24,7 +24,7 @@ def utc_now_iso() -> str:
 
 class CameraWorker(threading.Thread):
     def __init__(self, config: dict[str, Any], *, api_url: str, token: str, media_root: Path,
-                 allow_rtsp: bool, model: YoloVehicleDetector, detection_stride: int,
+                 allow_rtsp: bool, model: YoloVehicleDetector, detection_interval_seconds: float,
                  stable_frames: int, heartbeat_seconds: int):
         super().__init__(name=f"smartpark-camera-{config['id'][:8]}", daemon=True)
         self.config = config
@@ -33,7 +33,7 @@ class CameraWorker(threading.Thread):
         self.media_root = media_root
         self.allow_rtsp = allow_rtsp
         self.model = model
-        self.detection_stride = max(1, detection_stride)
+        self.detection_interval_seconds = max(0.1, float(detection_interval_seconds))
         self.stable_frames = max(1, stable_frames)
         self.heartbeat_seconds = max(2, heartbeat_seconds)
         self.stop_event = threading.Event()
@@ -44,6 +44,11 @@ class CameraWorker(threading.Thread):
         self.last_error: str | None = None
         self._client = httpx.Client(timeout=httpx.Timeout(6.0, connect=3.0), headers={"Authorization": f"Bearer {token}"})
         self._last_error_reported = None
+        self._process_lock = threading.Lock()
+        self._stabilizer = OccupancyStabilizer([str(region["slotId"]) for region in config.get("regions", [])], self.stable_frames)
+        self._last_publish_monotonic = 0.0
+        self._last_inference_monotonic = 0.0
+        self._last_browser_frame_monotonic: float | None = None
 
     def stop(self) -> None:
         self.stop_event.set()
@@ -105,7 +110,8 @@ class CameraWorker(threading.Thread):
             color = {"empty": (45, 195, 105), "occupied": (55, 65, 230), "unknown": (30, 185, 230)}.get(state, (30, 185, 230))
             cv2.polylines(output, [polygon], True, color, 3, cv2.LINE_AA)
             x = int(sum(p[0] for p in pts) / len(pts)); y = int(sum(p[1] for p in pts) / len(pts))
-            label = f"{region.get('slotCode', slot_id[:6])} - {state.upper()}"
+            display_state = "NO DETECTION" if state == "unknown" else state.upper()
+            label = f"{region.get('slotCode', slot_id[:6])} - {display_state}"
             cv2.rectangle(output, (max(0, x - 6), max(0, y - 21)), (min(w - 1, x + max(76, len(label) * 8)), y + 3), color, -1)
             cv2.putText(output, label, (max(0, x), max(14, y - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (255, 255, 255), 1, cv2.LINE_AA)
         return output
@@ -117,7 +123,51 @@ class CameraWorker(threading.Thread):
         with self.frame_lock:
             self.latest_jpeg = encoded.tobytes()
 
+    def process_browser_frame(self, frame) -> bool:
+        if not is_browser_source(self.config.get("streamReference", "")):
+            return False
+        with self._process_lock:
+            now = time.monotonic()
+            should_detect = bool(self.config.get("regions")) and now - self._last_inference_monotonic >= self.detection_interval_seconds
+            if should_detect:
+                self._last_inference_monotonic = now
+                observations, annotated = self.model.detect(frame, self.config)
+                changed_events = self._stabilizer.update(observations)
+            else:
+                changed_events = []
+                annotated = frame.copy()
+            if self.config.get("regions"):
+                annotated = self._draw_regions(annotated, self._stabilizer.current_states())
+            elif self.config.get("detectorMode") != "upj":
+                cv2.putText(annotated, "Camera connected - map slot regions in SmartPark", (18, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (45, 195, 105), 2, cv2.LINE_AA)
+            self._save_preview(annotated)
+            frame_at = utc_now_iso()
+            if changed_events or self.local_status != "online" or now - self._last_publish_monotonic >= self.heartbeat_seconds:
+                self._publish(changed_events, frame_at)
+                self._last_publish_monotonic = now
+            else:
+                with self.frame_lock:
+                    self.local_status = "online"
+                    self.last_error = None
+                    self.last_frame_at = frame_at
+            self._last_browser_frame_monotonic = now
+            return True
+
+    def _run_browser_source(self) -> None:
+        while not self.stop_event.wait(0.5):
+            last_frame = self._last_browser_frame_monotonic
+            if last_frame is not None and time.monotonic() - last_frame > 15:
+                with self.frame_lock:
+                    is_offline = self.local_status == "offline"
+                if not is_offline:
+                    self._set_status("offline", "No browser camera frames received for 15 seconds.")
+
     def run(self) -> None:
+        if is_browser_source(self.config.get("streamReference", "")):
+            self._run_browser_source()
+            self._client.close()
+            return
+
         # The camera preview must be available before regions are configured, otherwise
         # operators would have to guess polygon coordinates without seeing the frame.
         backoff = 3.0
@@ -135,7 +185,6 @@ class CameraWorker(threading.Thread):
                     raise RuntimeError("OpenCV could not open the configured video source.")
 
                 stabilizer = OccupancyStabilizer([str(r["slotId"]) for r in self.config.get("regions", [])], self.stable_frames)
-                frame_number = 0
                 last_heartbeat = 0.0
                 read_failures = 0
                 backoff = 3.0
@@ -152,22 +201,22 @@ class CameraWorker(threading.Thread):
                                 continue
                         raise RuntimeError("No frame received from the camera source; check the file, camera or network stream.")
                     read_failures = 0
-                    frame_number += 1
-                    if frame_number % self.detection_stride != 0:
+                    now = time.monotonic()
+                    if now - self._last_inference_monotonic < self.detection_interval_seconds:
                         continue
+                    self._last_inference_monotonic = now
 
-                    if self.config.get("regions"):
+                    if self.config.get("regions") or self.config.get("detectorMode") == "upj":
                         observations, annotated = self.model.detect(frame, self.config)
-                        changed_events = stabilizer.update(observations)
-                        states = stabilizer.current_states()
-                        annotated = self._draw_regions(annotated, states)
+                        changed_events = stabilizer.update(observations) if self.config.get("regions") else []
+                        if self.config.get("regions"):
+                            annotated = self._draw_regions(annotated, stabilizer.current_states())
                     else:
                         changed_events = []
                         annotated = frame.copy()
                         cv2.putText(annotated, "Camera connected - map slot regions in SmartPark", (18, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (45, 195, 105), 2, cv2.LINE_AA)
                     self._save_preview(annotated)
                     frame_at = utc_now_iso()
-                    now = time.monotonic()
                     if changed_events or now - last_heartbeat >= self.heartbeat_seconds:
                         self._publish(changed_events, frame_at)
                         last_heartbeat = now

@@ -39,6 +39,10 @@
     {
       "path": "/api/internal/cron/vision-stale",
       "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/internal/cron/overstay",
+      "schedule": "* * * * *"
     }
   ]
 }

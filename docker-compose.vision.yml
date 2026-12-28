@@ -14,20 +14,29 @@ services:
       VISION_HOST: 0.0.0.0
       VISION_PORT: 8000
       VISION_MODEL_PATH: ${VISION_MODEL_PATH:-yolov8n.pt}
+      VISION_MOTORCYCLE_MODEL_PATH: ${VISION_MOTORCYCLE_MODEL_PATH-models/upj-parking-best.pt}
+
       VISION_MEDIA_ROOT: /data/videos
+      VISION_TRAINING_ROOT: /data/training
       VISION_ALLOW_RTSP: ${VISION_ALLOW_RTSP:-false}
       VISION_POLL_SECONDS: ${VISION_POLL_SECONDS:-10}
       VISION_HEARTBEAT_SECONDS: ${VISION_HEARTBEAT_SECONDS:-10}
-      VISION_DETECTION_EVERY_N_FRAMES: ${VISION_DETECTION_EVERY_N_FRAMES:-3}
+      VISION_DETECTION_INTERVAL_SECONDS: ${VISION_DETECTION_INTERVAL_SECONDS:-1.0}
       VISION_STABLE_FRAMES: ${VISION_STABLE_FRAMES:-3}
       VISION_MAX_WORKERS: ${VISION_MAX_WORKERS:-6}
     ports:
       - "127.0.0.1:8001:8000"
     volumes:
       - ./services/vision/sample-videos:/data/videos:ro
+      # Set VISION_MODELS_DIR to the folder holding upj-parking-best.pt (kept outside the source tree).
+      - ${VISION_MODELS_DIR:-./services/vision/models}:/app/models:ro
+      - smartpark_vision_training:/data/training
+      - smartpark_alpr_cache:/data/alpr-cache
       - smartpark_yolo_cache:/home/smartpark/.config/Ultralytics
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
 volumes:
   smartpark_yolo_cache:
+  smartpark_vision_training:
+  smartpark_alpr_cache:

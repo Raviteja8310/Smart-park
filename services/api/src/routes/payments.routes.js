@@ -14,6 +14,7 @@ import {
   verifyRazorpayCheckoutSignature,
   verifyRazorpayWebhookSignature
 } from '../payments/payment-logic.js';
+import { settleTopup } from '../wallet/topup.js';
 
 const router = Router();
 const asyncHandler = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -66,7 +67,7 @@ function razorpayAuthHeader() {
   return `Basic ${Buffer.from(`${env.RAZORPAY_KEY_ID}:${env.RAZORPAY_KEY_SECRET}`).toString('base64')}`;
 }
 
-async function razorpayRequest(path, options = {}) {
+export async function razorpayRequest(path, options = {}) {
   const response = await fetch(`https://api.razorpay.com/v1${path}`, {
     ...options,
     headers: {
@@ -656,7 +657,12 @@ export async function razorpayWebhookHandler(req, res) {
       if (eventType === 'payment.captured' && (!paymentEntity?.order_id || !paymentEntity?.id)) {
         throw new Error('The payment.captured event is missing its payment entity.');
       }
-      if (paymentEntity?.order_id && paymentEntity?.id) {
+      const [topups] = paymentEntity?.order_id
+        ? await pool.execute("SELECT id FROM wallet_topups WHERE provider = 'razorpay' AND provider_order_id = ? LIMIT 1", [paymentEntity.order_id])
+        : [[]];
+      if (topups.length && paymentEntity?.id) {
+        await settleTopup({ topupId: topups[0].id, providerPaymentId: paymentEntity.id, capturedAmount: paymentEntity.amount, capturedCurrency: paymentEntity.currency, capturedStatus: paymentEntity.status });
+      } else if (paymentEntity?.order_id && paymentEntity?.id) {
         const [payments] = await pool.execute(
           "SELECT id FROM payments WHERE provider = 'razorpay' AND provider_order_id = ? LIMIT 1",
           [paymentEntity.order_id]

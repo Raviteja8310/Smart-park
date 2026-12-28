@@ -17,11 +17,10 @@ h1, h2, h3, h4 { font-family: var(--font-display); color: var(--color-text-stron
 /* ---------- Brand (official GIF logo) ---------- */
 .sp-visually-hidden { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .sp-logo { display: inline-flex; align-items: center; gap: 12px; min-width: 0; }
-.sp-logo-gif { position: relative; display: inline-grid; place-items: center; flex-shrink: 0; width: var(--logo-size); aspect-ratio: 357 / 355; border-radius: 22%; overflow: hidden; background: #000; isolation: isolate; }
+.sp-logo-gif { position: relative; display: inline-grid; place-items: center; flex-shrink: 0; width: calc(var(--logo-size) * 1.2); aspect-ratio: 661 / 514; border-radius: 22%; overflow: hidden; background: #000; isolation: isolate; }
 .sp-logo-gif img { display: block; width: 100%; height: 100%; object-fit: contain; }
 /* On dark surfaces the GIF's black canvas dissolves into the page. */
 html.sp-dark-theme .sp-logo-gif, .auth-story .sp-logo-gif, .sp-boot .sp-logo-gif { background: transparent; overflow: visible; isolation: auto; box-shadow: none; }
-html.sp-dark-theme .sp-logo-gif img, .auth-story .sp-logo-gif img, .sp-boot .sp-logo-gif img { mix-blend-mode: screen; }
 /* On light surfaces it keeps a dark tile so the neon artwork reads as designed. */
 html:not(.sp-dark-theme) .sp-logo-gif { box-shadow: 0 6px 18px rgba(37, 99, 235, .22), inset 0 0 0 1px rgba(255, 255, 255, .06); }
 .sp-wordmark { display: grid; gap: 5px; line-height: 1; min-width: 0; }

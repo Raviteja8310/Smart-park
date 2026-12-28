@@ -2,6 +2,7 @@ import app from './app.js';
 import { env } from './config/env.js';
 import { pool } from './config/database.js';
 import { startVisionStaleMonitor } from './vision/stale-monitor.js';
+import { startOverstayMonitor } from './scripts/operations-monitor.js';
 import { getSmtpTransport } from './services/smtp.js';
 
 // On Vercel (VERCEL=1) the platform runs the exported Express app as a serverless function and
@@ -10,6 +11,7 @@ import { getSmtpTransport } from './services/smtp.js';
 // Everywhere else (npm run dev, npm start, Docker) the API keeps running as a persistent server.
 if (!process.env.VERCEL) {
   const stopVisionStaleMonitor = startVisionStaleMonitor(pool);
+  const stopOverstayMonitor = startOverstayMonitor(pool);
 
   const server = app.listen(env.API_PORT, () => {
     console.log(`SmartPark API listening at http://localhost:${env.API_PORT}`);
@@ -25,6 +27,7 @@ if (!process.env.VERCEL) {
   async function shutdown(signal) {
     console.log(`${signal} received; shutting down SmartPark API...`);
     stopVisionStaleMonitor();
+    stopOverstayMonitor();
     server.close(async () => {
       try {
         await pool.end();

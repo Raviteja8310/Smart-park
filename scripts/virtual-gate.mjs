@@ -169,7 +169,7 @@ async function poll() {
 }
 
 // ---------- display web page ----------
-const logoPath = resolve(projectRoot, 'apps/web/public/assets/branding/smartpark-logo-transparent.webp');
+const logoPath = resolve(projectRoot, 'apps/web/public/assets/branding/smartpark-mark.webp');
 const server = createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const security = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store' };

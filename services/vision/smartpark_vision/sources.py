@@ -5,6 +5,12 @@ import os
 from pathlib import Path
 from urllib.parse import urlparse
 
+BROWSER_CAMERA_SOURCE = "browser"
+
+
+def is_browser_source(reference: str) -> bool:
+    return str(reference or "").strip().lower() == BROWSER_CAMERA_SOURCE
+
 
 def resolve_source(reference: str, media_root: Path, allow_rtsp: bool):
     value = str(reference or '').strip()

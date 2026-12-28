@@ -1,10 +1,13 @@
+import { plateGate } from '../gate/plate-gate.js';
 import { Router } from 'express';
 import { createHmac, timingSafeEqual, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { pool } from '../config/database.js';
 import { env } from '../config/env.js';
 import { requireAuth, requireRole } from '../middleware/authenticate.js';
+import { createNotification } from '../services/notifications.js';
 import { normalizePolygon, safeJsonArray } from '../vision/region-utils.js';
+import { combineCameraObservations } from '../vision/occupancy-aggregation.js';
 import { normalizePlate, plateMatchStatus } from '../vision/plate-utils.js';
 
 const router = Router();
@@ -15,13 +18,13 @@ const createCameraSchema = z.object({
   parkingLotId: uuidSchema,
   name: z.string().trim().min(2).max(120),
   streamReference: sourceSchema,
-  detectorMode: z.enum(['yolo']).default('yolo'),
+  detectorMode: z.enum(['yolo', 'upj']).default('upj'),
   confidenceThreshold: z.coerce.number().min(0.1).max(0.95).default(0.25)
 });
 const updateCameraSchema = z.object({
   name: z.string().trim().min(2).max(120).optional(),
   streamReference: sourceSchema.optional(),
-  detectorMode: z.enum(['yolo']).optional(),
+  detectorMode: z.enum(['yolo', 'upj']).optional(),
   confidenceThreshold: z.coerce.number().min(0.1).max(0.95).optional(),
   enabled: z.boolean().optional()
 }).refine((value) => Object.keys(value).length > 0, 'Provide at least one field to update.');
@@ -72,9 +75,10 @@ async function getCamera(executor, cameraId) {
     SELECT c.id, c.parking_lot_id, c.name, c.stream_reference, c.detector_mode,
            c.confidence_threshold, c.status, c.last_seen_at, c.last_frame_at,
            c.last_error, c.stale_after_seconds, l.owner_user_id, l.facility_status,
+
            l.name AS parking_lot_name
       FROM cameras c JOIN parking_lots l ON l.id = c.parking_lot_id
-     WHERE c.id = ? LIMIT 1
+      WHERE c.id = ? AND c.stream_reference IS NOT NULL LIMIT 1
   `, [cameraId]);
   return rows[0] ?? null;
 }
@@ -107,6 +111,7 @@ function mapCamera(row, regions = []) {
     parkingLotId: row.parking_lot_id,
     parkingLotName: row.parking_lot_name,
     name: row.name,
+    sourceType: row.stream_reference === 'browser' ? 'browser' : 'vision-host',
     detectorMode: row.detector_mode,
     confidenceThreshold: Number(row.confidence_threshold),
     status: row.status,
@@ -136,6 +141,7 @@ async function resetMappedSlotsToUnknown(executor, cameraId, specificSlotId = nu
     const [healthy] = await executor.execute(`
       SELECT 1 FROM camera_slot_regions r JOIN cameras c ON c.id = r.camera_id
        WHERE r.slot_id = ? AND r.is_active = TRUE AND c.id <> ?
+         AND c.stream_reference IS NOT NULL
          AND c.status = 'online' AND c.last_seen_at > DATE_SUB(UTC_TIMESTAMP(), INTERVAL c.stale_after_seconds SECOND)
        LIMIT 1
     `, [mapping.slot_id, cameraId]);
@@ -187,9 +193,10 @@ router.get('/cameras', requireAuth, requireRole('host', 'operator', 'attendant',
     SELECT c.id, c.parking_lot_id, c.name, c.stream_reference, c.detector_mode,
            c.confidence_threshold, c.status, c.last_seen_at, c.last_frame_at,
            c.last_error, c.stale_after_seconds, l.owner_user_id, l.facility_status,
+
            l.name AS parking_lot_name
       FROM cameras c JOIN parking_lots l ON l.id = c.parking_lot_id
-     WHERE ${conditions.length ? conditions.join(' AND ') : '1=1'}
+    WHERE c.stream_reference IS NOT NULL${conditions.length ? ` AND ${conditions.join(' AND ')}` : ''}
      ORDER BY c.created_at DESC LIMIT 100
   `, params);
   const cameras = [];
@@ -259,7 +266,7 @@ router.patch('/cameras/:cameraId', requireAuth, requireRole('host', 'operator', 
   const values = [];
   const map = { name: 'name', streamReference: 'stream_reference', detectorMode: 'detector_mode', confidenceThreshold: 'confidence_threshold' };
   for (const [key, column] of Object.entries(map)) {
-    if (parsed.data[key] !== undefined) { assignments.push(`${column} = ?`); values.push(parsed.data[key]); }
+    if (parsed.data[key] !== undefined) { assignments.push(`${column} = ?`); values.push(key === 'detectorConfig' ? JSON.stringify(parsed.data[key]) : parsed.data[key]); }
   }
   if (parsed.data.enabled !== undefined) {
     assignments.push('status = ?'); values.push(parsed.data.enabled ? 'configured' : 'disabled');
@@ -273,6 +280,16 @@ router.patch('/cameras/:cameraId', requireAuth, requireRole('host', 'operator', 
   }
   await audit(pool, req.user.id, 'vision.camera_updated', camera.id, parsed.data);
   return res.json({ message: 'Camera settings updated.' });
+}));
+
+router.delete('/cameras/:cameraId', requireAuth, requireRole('host', 'operator', 'admin'), asyncHandler(async (req, res) => {
+  if (!validId(req.params.cameraId)) return fail(res, 400, 'INVALID_ID', 'The camera identifier is invalid.');
+  const camera = await requireCameraAccess(req, res, req.params.cameraId, true);
+  if (!camera) return;
+  await pool.execute("UPDATE cameras SET status = 'disabled', stream_reference = NULL, last_error = NULL WHERE id = ? AND stream_reference IS NOT NULL", [camera.id]);
+  await resetMappedSlotsToUnknown(pool, camera.id);
+  await audit(pool, req.user.id, 'vision.camera_deleted', camera.id, { parkingLotId: camera.parking_lot_id, name: camera.name });
+  return res.json({ message: 'Camera deleted. Historical occupancy and plate records were retained.' });
 }));
 
 router.post('/cameras/:cameraId/regions', requireAuth, requireRole('host', 'operator', 'admin'), asyncHandler(async (req, res) => {
@@ -318,13 +335,50 @@ router.get('/cameras/:cameraId/stream-ticket', requireAuth, requireRole('host', 
   return res.json({ ticket: `${payload}.${signature}`, expiresInSeconds: 120 });
 }));
 
+router.get('/cameras/:cameraId/browser-ticket', requireAuth, requireRole('host', 'operator', 'admin'), asyncHandler(async (req, res) => {
+  if (!validId(req.params.cameraId)) return fail(res, 400, 'INVALID_ID', 'The camera identifier is invalid.');
+  if (!env.VISION_API_TOKEN) return fail(res, 503, 'VISION_SERVICE_NOT_CONFIGURED', 'Configure VISION_API_TOKEN before sending browser camera frames.');
+  const camera = await requireCameraAccess(req, res, req.params.cameraId, true);
+  if (!camera) return;
+  if (camera.stream_reference !== 'browser' || camera.status === 'disabled') return fail(res, 409, 'BROWSER_CAMERA_UNAVAILABLE', 'This camera is not enabled for browser camera uploads.');
+  const payload = Buffer.from(JSON.stringify({ cameraId: camera.id, exp: Math.floor(Date.now() / 1000) + 120, purpose: 'browser-frame' })).toString('base64url');
+  const signature = createHmac('sha256', env.VISION_API_TOKEN).update(payload).digest('hex');
+  return res.json({ ticket: `${payload}.${signature}`, expiresInSeconds: 120 });
+}));
+
+router.get('/cameras/:cameraId/training-ticket', requireAuth, requireRole('host', 'operator', 'admin'), asyncHandler(async (req, res) => {
+  if (!validId(req.params.cameraId) || !validId(req.query.slotId)) return fail(res, 400, 'INVALID_ID', 'Select a valid camera and mapped parking slot.');
+  if (!env.VISION_API_TOKEN) return fail(res, 503, 'VISION_SERVICE_NOT_CONFIGURED', 'Configure VISION_API_TOKEN before collecting camera training examples.');
+  const camera = await requireCameraAccess(req, res, req.params.cameraId, true);
+  if (!camera) return;
+  const [regions] = await pool.execute(
+    'SELECT slot_id FROM camera_slot_regions WHERE camera_id = ? AND slot_id = ? AND is_active = TRUE LIMIT 1',
+    [camera.id, req.query.slotId]
+  );
+  if (!regions.length) return fail(res, 409, 'SLOT_NOT_MAPPED', 'Map this parking slot to the camera before collecting training examples.');
+  const payload = Buffer.from(JSON.stringify({ cameraId: camera.id, slotId: req.query.slotId, exp: Math.floor(Date.now() / 1000) + 300, purpose: 'camera-training' })).toString('base64url');
+  const signature = createHmac('sha256', env.VISION_API_TOKEN).update(payload).digest('hex');
+  return res.json({ ticket: `${payload}.${signature}`, expiresInSeconds: 300 });
+}));
+
+router.get('/cameras/:cameraId/plate-ticket', requireAuth, requireRole('host', 'operator', 'admin'), asyncHandler(async (req, res) => {
+  if (!validId(req.params.cameraId)) return fail(res, 400, 'INVALID_ID', 'The camera identifier is invalid.');
+  if (!env.VISION_API_TOKEN) return fail(res, 503, 'VISION_SERVICE_NOT_CONFIGURED', 'Configure VISION_API_TOKEN before scanning number plates.');
+  const camera = await requireCameraAccess(req, res, req.params.cameraId, true);
+  if (!camera) return;
+  if (camera.status === 'disabled') return fail(res, 409, 'CAMERA_DISABLED', 'Enable a configured camera before scanning number plates.');
+  const payload = Buffer.from(JSON.stringify({ cameraId: camera.id, exp: Math.floor(Date.now() / 1000) + 120, purpose: 'plate-frame' })).toString('base64url');
+  const signature = createHmac('sha256', env.VISION_API_TOKEN).update(payload).digest('hex');
+  return res.json({ ticket: `${payload}.${signature}`, expiresInSeconds: 120 });
+}));
+
 // Machine-to-machine endpoints are protected by a separate random bearer token, not a user session.
 router.get('/service/config', requireVisionService, asyncHandler(async (_req, res) => {
   const [rows] = await pool.execute(`
-    SELECT c.id, c.parking_lot_id, c.name, c.stream_reference, c.detector_mode,
-           c.confidence_threshold, c.status, c.stale_after_seconds, l.timezone
+SELECT c.id, c.parking_lot_id, c.name, c.stream_reference, c.detector_mode,
+            c.confidence_threshold, c.status, c.stale_after_seconds, l.timezone
       FROM cameras c JOIN parking_lots l ON l.id = c.parking_lot_id
-     WHERE c.status <> 'disabled' AND c.stream_reference IS NOT NULL AND l.facility_status NOT IN ('closed', 'archived')
+    WHERE c.status <> 'disabled' AND c.stream_reference IS NOT NULL AND l.facility_status NOT IN ('closed', 'archived')
      ORDER BY c.created_at ASC LIMIT 100
   `);
   const cameras = [];
@@ -342,7 +396,7 @@ router.get('/service/config', requireVisionService, asyncHandler(async (_req, re
       streamReference: row.stream_reference,
       detectorMode: row.detector_mode,
       confidenceThreshold: Number(row.confidence_threshold),
-      staleAfterSeconds: Number(row.stale_after_seconds),
+        staleAfterSeconds: Number(row.stale_after_seconds),
       timezone: row.timezone,
       regions: regionRows.map((region) => ({ slotId: region.slot_id, slotCode: region.slot_code, points: parsePoints(region.region_coordinates) }))
     });
@@ -365,7 +419,11 @@ router.post('/service/events', requireVisionService, asyncHandler(async (req, re
   let applied = 0;
   try {
     await connection.beginTransaction();
-    const [cameraRows] = await connection.execute("SELECT id, status FROM cameras WHERE id = ? FOR UPDATE", [parsed.data.cameraId]);
+    const [cameraRows] = await connection.execute(`
+      SELECT c.id, c.status, c.name AS camera_name, c.parking_lot_id, l.name AS parking_lot_name
+        FROM cameras c JOIN parking_lots l ON l.id = c.parking_lot_id
+       WHERE c.id = ? AND c.stream_reference IS NOT NULL FOR UPDATE
+    `, [parsed.data.cameraId]);
     if (!cameraRows.length || cameraRows[0].status === 'disabled') {
       await connection.rollback();
       return fail(res, 404, 'CAMERA_UNAVAILABLE', 'The camera is missing or disabled.');
@@ -374,7 +432,7 @@ router.post('/service/events', requireVisionService, asyncHandler(async (req, re
       const slotIds = parsed.data.events.map((event) => event.slotId);
       const placeholders = slotIds.map(() => '?').join(',');
       const [mappings] = await connection.execute(
-        `SELECT slot_id FROM camera_slot_regions WHERE camera_id = ? AND is_active = TRUE AND slot_id IN (${placeholders})`,
+        `SELECT slot_id FROM camera_slot_regions WHERE camera_id = ? AND is_active = TRUE AND slot_id IN (${placeholders}) FOR UPDATE`,
         [parsed.data.cameraId, ...slotIds]
       );
       const mappedIds = new Set(mappings.map((row) => row.slot_id));
@@ -383,23 +441,66 @@ router.post('/service/events', requireVisionService, asyncHandler(async (req, re
         return fail(res, 400, 'UNMAPPED_SLOT', 'An occupancy event references a slot that is not actively mapped to this camera.');
       }
       for (const event of parsed.data.events) {
-        const [updated] = await connection.execute(`
-          UPDATE parking_slots
-             SET physical_state = ?, physical_state_updated_at = ?
-           WHERE id = ? AND (physical_state_updated_at IS NULL OR physical_state_updated_at < ?)
-        `, [event.observedState, frameAt, event.slotId, frameAt]);
-        if (!updated.affectedRows) continue;
         await connection.execute(`
           INSERT INTO occupancy_events (camera_id, slot_id, observed_state, confidence, observed_at, source)
           VALUES (?, ?, ?, ?, ?, 'camera')
         `, [parsed.data.cameraId, event.slotId, event.observedState, event.confidence ?? null, frameAt]);
-        applied += 1;
       }
     }
     await connection.execute(`
       UPDATE cameras SET status = 'online', last_seen_at = UTC_TIMESTAMP(3), last_frame_at = ?, last_error = NULL
-       WHERE id = ?
+        WHERE id = ? AND stream_reference IS NOT NULL
     `, [frameAt, parsed.data.cameraId]);
+
+    const [cameraSlots] = await connection.execute(
+      'SELECT slot_id FROM camera_slot_regions WHERE camera_id = ? AND is_active = TRUE ORDER BY slot_id FOR UPDATE',
+      [parsed.data.cameraId]
+    );
+    for (const { slot_id: slotId } of cameraSlots) {
+      const [[slotRow]] = await connection.execute('SELECT id, slot_code, physical_state FROM parking_slots WHERE id = ? FOR UPDATE', [slotId]);
+      if (!slotRow) continue;
+      const previousState = slotRow.physical_state;
+      const [observations] = await connection.execute(`
+        SELECT c.last_frame_at,
+               (SELECT e.observed_state FROM occupancy_events e
+                 WHERE e.camera_id = c.id AND e.slot_id = r.slot_id
+                 ORDER BY e.observed_at DESC, e.id DESC LIMIT 1) AS observed_state
+          FROM camera_slot_regions r
+          JOIN cameras c ON c.id = r.camera_id
+         WHERE r.slot_id = ? AND r.is_active = TRUE AND c.status = 'online'
+           AND c.stream_reference IS NOT NULL
+           AND c.last_frame_at >= DATE_SUB(UTC_TIMESTAMP(3), INTERVAL c.stale_after_seconds SECOND)
+      `, [slotId]);
+      const state = combineCameraObservations(observations.map((row) => row.observed_state ?? 'unknown'));
+      const newestFrame = observations.reduce((latest, row) => !latest || row.last_frame_at > latest ? row.last_frame_at : latest, null);
+      if (!newestFrame) continue;
+      const [updated] = await connection.execute(`
+        UPDATE parking_slots
+           SET physical_state = ?, physical_state_updated_at = ?
+         WHERE id = ? AND (physical_state_updated_at IS NULL OR physical_state_updated_at < ?)
+      `, [state, newestFrame, slotId, newestFrame]);
+      applied += updated.affectedRows;
+      if (updated.affectedRows && previousState !== state && (state === 'empty' || state === 'occupied')) {
+        const [recipients] = await connection.execute(`
+          SELECT DISTINCT u.id AS user_id
+            FROM users u
+            JOIN (
+              SELECT owner_user_id AS user_id FROM parking_lots WHERE id = ? AND owner_user_id IS NOT NULL
+              UNION
+              SELECT user_id FROM parking_lot_staff WHERE parking_lot_id = ?
+            ) facility_users ON facility_users.user_id = u.id
+           WHERE u.account_status = 'active'
+        `, [cameraRows[0].parking_lot_id, cameraRows[0].parking_lot_id]);
+        const isAvailable = state === 'empty';
+        const stateLabel = isAvailable ? 'available' : 'occupied';
+        await Promise.all(recipients.map(({ user_id: userId }) => createNotification(connection, {
+          userId,
+          eventType: `parking.camera_slot_${stateLabel}`,
+          title: isAvailable ? 'Parking slot is empty' : 'Parking slot is occupied',
+          message: `${slotRow.slot_code} at ${cameraRows[0].parking_lot_name} was detected ${stateLabel} by ${cameraRows[0].camera_name}. Physical occupancy does not change booking status.`
+        })));
+      }
+    }
     await connection.commit();
   } catch (error) {
     await connection.rollback().catch(() => {});
@@ -418,7 +519,7 @@ router.post('/service/plate-events', requireVisionService, asyncHandler(async (r
   if (observed.getTime() > Date.now() + 30000 || observed.getTime() < Date.now() - 5 * 60 * 1000) return fail(res, 400, 'STALE_PLATE_EVENT', 'Plate event timestamp must be recent and cannot be in the future.');
   const plate = normalizePlate(parsed.data.plateText);
   if (plate.length < 2 || plate.length > 24) return fail(res, 400, 'INVALID_PLATE', 'The normalized vehicle plate must contain 2–24 letters or digits.');
-  const [cameras] = await pool.execute('SELECT c.id, c.parking_lot_id, c.status FROM cameras c WHERE c.id = ? LIMIT 1', [parsed.data.cameraId]);
+  const [cameras] = await pool.execute('SELECT c.id, c.parking_lot_id, c.status FROM cameras c WHERE c.id = ? AND c.stream_reference IS NOT NULL LIMIT 1', [parsed.data.cameraId]);
   if (!cameras.length || cameras[0].status === 'disabled') return fail(res, 404, 'CAMERA_UNAVAILABLE', 'The camera is missing or disabled.');
   const camera = cameras[0];
   const [vehicles] = await pool.execute("SELECT id, registration_number FROM vehicles WHERE UPPER(REPLACE(REPLACE(registration_number, ' ', ''), '-', '')) = ? LIMIT 1", [plate]);
@@ -436,7 +537,11 @@ router.post('/service/plate-events', requireVisionService, asyncHandler(async (r
     if (error?.code === 'ER_DUP_ENTRY' && parsed.data.providerEventId) return res.status(200).json({ duplicate: true, message: 'This provider event was already received.' });
     throw error;
   }
-  return res.status(201).json({ eventId: id, matchStatus, vehicleMatched: Boolean(vehicle), bookingMatched: Boolean(booking), requiresHumanReview: matchStatus === 'review_required' || matchStatus === 'unmatched' });
+  let autoGate;
+  if (env.ANPR_AUTO_GATE && vehicle && parsed.data.confidence >= env.ANPR_AUTO_MIN_CONFIDENCE && ['entry', 'exit'].includes(parsed.data.direction)) {
+    autoGate = await plateGate({ vehicleId: vehicle.id, lotId: camera.parking_lot_id, bookingId: booking?.id ?? null, direction: parsed.data.direction });
+  }
+  return res.status(201).json({ autoGate, eventId: id, matchStatus, vehicleMatched: Boolean(vehicle), bookingMatched: Boolean(booking), requiresHumanReview: matchStatus === 'review_required' || matchStatus === 'unmatched' });
 }));
 
 router.post('/service/cameras/:cameraId/health', requireVisionService, asyncHandler(async (req, res) => {
@@ -445,7 +550,7 @@ router.post('/service/cameras/:cameraId/health', requireVisionService, asyncHand
   if (!parsed.success) return fail(res, 400, 'VALIDATION_ERROR', parsed.error.issues[0]?.message ?? 'Invalid camera health payload.');
   const message = parsed.data.message ? parsed.data.message.slice(0, 500) : null;
   const [result] = await pool.execute(
-    'UPDATE cameras SET status = ?, last_error = ? WHERE id = ? AND status <> \'disabled\'',
+    'UPDATE cameras SET status = ?, last_error = ? WHERE id = ? AND status <> \'disabled\' AND stream_reference IS NOT NULL',
     [parsed.data.status, message, req.params.cameraId]
   );
   if (!result.affectedRows) return fail(res, 404, 'CAMERA_NOT_FOUND', 'The camera was not found or is disabled.');
